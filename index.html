@@ -600,6 +600,8 @@
           { id: 4, title: '友人とライブハウス見学', category: '遊び', subcategory: null, start_at: mkIso(3, 19, 0), end_at: mkIso(3, 21, 30), location: '下北沢', notes: '', source: 'local', external_uid: 'seed-sched-4@planner-offline' },
         ];
 
+        const timetableWithTerm = timetable.map(s => ({ ...s, term: '2年冬学期' }));
+
         return {
           version: 1,
           nextId: 200,
@@ -612,8 +614,10 @@
             long_break_interval: 4,
             transition_buffer_minutes: 10,
             discord_webhook_url: '',
+            timetable_terms: ['2年冬学期', '3年春学期', '3年夏学期', '3年秋学期', '3年冬学期'],
+            active_term: '2年冬学期',
           },
-          timetable,
+          timetable: timetableWithTerm,
           tasks,
           schedules,
           dayPlans: {},
@@ -621,6 +625,8 @@
           backups: [],
         };
       }
+
+      const DEFAULT_TIMETABLE_TERMS = ['2年冬学期', '3年春学期', '3年夏学期', '3年秋学期', '3年冬学期'];
 
       function createEmptyState() {
         return {
@@ -635,6 +641,8 @@
             long_break_interval: 4,
             transition_buffer_minutes: 10,
             discord_webhook_url: '',
+            timetable_terms: [...DEFAULT_TIMETABLE_TERMS],
+            active_term: DEFAULT_TIMETABLE_TERMS[0],
           },
           timetable: [],
           tasks: [],
@@ -645,13 +653,52 @@
         };
       }
 
+      function ensureTermFields(st) {
+        if (!st.settings) st.settings = createEmptyState().settings;
+        if (!Array.isArray(st.settings.timetable_terms) || st.settings.timetable_terms.length === 0) {
+          st.settings.timetable_terms = [...DEFAULT_TIMETABLE_TERMS];
+        }
+        if (!st.settings.active_term || !st.settings.timetable_terms.includes(st.settings.active_term)) {
+          st.settings.active_term = st.settings.timetable_terms[0];
+        }
+        st.timetable = (st.timetable || []).map(s => ({
+          ...s,
+          term: s.term || st.settings.active_term,
+        }));
+        return st;
+      }
+
+      function getActiveTerm() {
+        ensureTermFields(state);
+        return state.settings.active_term;
+      }
+
+      function getTimetableForTerm(termName) {
+        const t = termName || getActiveTerm();
+        return state.timetable.filter(s => (s.term || getActiveTerm()) === t);
+      }
+
+      function suggestNextQuarterName(terms) {
+        const order = ['春', '夏', '秋', '冬'];
+        const last = terms[terms.length - 1] || '3年冬学期';
+        const m = last.match(/(\d+)\s*年\s*([春夏秋冬])\s*学期/);
+        if (!m) return `新規学期 ${terms.length + 1}`;
+        let yr = Number(m[1]);
+        let qi = order.indexOf(m[2]) + 1;
+        if (qi >= order.length) {
+          qi = 0;
+          yr += 1;
+        }
+        return `${yr}年${order[qi]}学期`;
+      }
+
       function loadState() {
         try {
           const raw = localStorage.getItem(STORAGE_KEY);
           if (raw) {
             const parsed = JSON.parse(raw);
             if (parsed && Array.isArray(parsed.tasks) && Array.isArray(parsed.timetable)) {
-              return parsed;
+              return ensureTermFields(parsed);
             }
           }
         } catch (e) {
@@ -943,7 +990,7 @@
         const dow = weekdayMon0(dateStr);
         const fixed = [];
 
-        state.timetable.filter(s => Number(s.day_of_week) === dow).forEach(s => {
+        getTimetableForTerm(getActiveTerm()).filter(s => Number(s.day_of_week) === dow).forEach(s => {
           fixed.push({
             id: `tt-${s.id}`,
             block_type: 'timetable',
@@ -1519,6 +1566,7 @@
         showAddTask: false,
         reverseProposal: null,
         editingCell: null,
+        viewingTerm: getActiveTerm(),
         showAddSched: false,
         notifySlot: 'morning',
       };
@@ -1540,7 +1588,7 @@
           ? '<span class="status-dot dot-ok"></span>サーバーレス稼働中（オフライン対応）'
           : '<span class="status-dot dot-off"></span>オフライン稼働中（ローカル保存）';
         document.getElementById('sidebar-clock').textContent = `${now.dateStr} ${now.timeStr} JST`;
-        document.getElementById('sidebar-window').textContent = `作業枠 ${state.settings.work_start}–${state.settings.work_end}`;
+        document.getElementById('sidebar-window').textContent = `作業枠 ${state.settings.work_start}–${state.settings.work_end} / ${getActiveTerm()}`;
       }
 
       function render() {
@@ -1977,6 +2025,16 @@
       }
 
       function renderTimetable() {
+        ensureTermFields(state);
+        const terms = state.settings.timetable_terms;
+        const activeTerm = getActiveTerm();
+        if (!ui.viewingTerm || !terms.includes(ui.viewingTerm)) {
+          ui.viewingTerm = activeTerm;
+        }
+        const viewingTerm = ui.viewingTerm;
+        const viewingSlots = getTimetableForTerm(viewingTerm);
+        const activeSlots = getTimetableForTerm(activeTerm);
+
         const today = nowJstParts().dateStr;
         const todayDow = weekdayMon0(today);
         const monday = addDaysStr(today, -todayDow);
@@ -1987,7 +2045,7 @@
             <header class="page-head" style="margin-bottom:0;">
               <div>
                 <h1>時間割＆週間カレンダー</h1>
-                <p>大学時限（1限 08:40–10:10 〜 5限 16:40–18:10）と週間スケジュール・締切・オフライン .ics 同期</p>
+                <p>クオーター・学期ごとのシート切替（現在適用中：<strong>${esc(activeTerm)}</strong>）と週間スケジュール統合ビュー</p>
               </div>
               <div class="row">
                 <button class="btn" id="btn-ics-import">📥 .ics 取込</button>
@@ -2026,14 +2084,39 @@
             ` : ''}
 
             <section class="panel">
-              <div class="panel-head"><h2 class="panel-title">🎓 大学時間割マトリクス（セルをクリックして編集）</h2></div>
+              <div class="panel-head" style="margin-bottom:10px;">
+                <h2 class="panel-title">🎓 大学時間割シート（${esc(viewingTerm)}・${viewingSlots.length}コマ）</h2>
+                <div class="row">
+                  ${viewingTerm === activeTerm
+                    ? '<span class="badge b-ok">★ 現在の学期（自動編成に適用中）</span>'
+                    : `<button type="button" class="btn btn-sm btn-primary" id="btn-set-active-term">★ この学期を現在（適用中）にする</button>`
+                  }
+                  <button type="button" class="btn btn-sm" id="btn-rename-term">✏️ シート名変更</button>
+                  ${terms.length > 1 ? '<button type="button" class="btn btn-sm btn-danger" id="btn-delete-term">🗑️ シート削除</button>' : ''}
+                </div>
+              </div>
+
+              <!-- Quarter / Term Sheet Tabs -->
+              <div class="row" style="gap:6px; padding-bottom:12px; margin-bottom:12px; border-bottom:1px solid var(--border,#e4e1d8); overflow-x:auto; flex-wrap:nowrap;">
+                ${terms.map(t => {
+                  const cnt = getTimetableForTerm(t).length;
+                  const isActive = t === activeTerm;
+                  const isViewing = t === viewingTerm;
+                  return `
+                    <button type="button" class="chip ${isViewing ? 'active' : ''}" data-term-tab="${esc(t)}" style="flex-shrink:0;">
+                      ${isActive ? '★ ' : ''}${esc(t)}${cnt ? ` (${cnt})` : ''}
+                    </button>
+                  `;
+                }).join('')}
+                <button type="button" class="btn btn-sm" id="btn-add-term" style="flex-shrink:0;">＋ 学期シート追加</button>
+              </div>
 
               ${ui.editingCell ? (() => {
                 const { dow, period, existing } = ui.editingCell;
                 const p = DEFAULT_PERIODS[period];
                 return `
                   <form id="tt-edit-form" style="border:1px solid var(--primary,#2155cd); background:color-mix(in srgb, var(--primary,#2155cd) 6%, var(--card,#fff)); border-radius:10px; padding:12px; margin-bottom:12px;">
-                    <div style="font-weight:700; margin-bottom:8px;">${DAY_NAMES_JA[dow]}曜 ${period}限（${p.start}–${p.end}）</div>
+                    <div style="font-weight:700; margin-bottom:8px;">[${esc(viewingTerm)}] ${DAY_NAMES_JA[dow]}曜 ${period}限（${p.start}–${p.end}）</div>
                     <div class="form-grid">
                       <div><label class="lbl">科目名</label><input class="input" id="tt-subj" value="${esc(existing?.subject_name || '')}" required /></div>
                       <div><label class="lbl">教室</label><input class="input" id="tt-room" value="${esc(existing?.room || '')}" /></div>
@@ -2067,7 +2150,7 @@
                           <div class="mono muted" style="font-weight:500;">${DEFAULT_PERIODS[p].start}–${DEFAULT_PERIODS[p].end}</div>
                         </th>
                         ${[0, 1, 2, 3, 4, 5].map(d => {
-                          const slot = state.timetable.find(s => Number(s.day_of_week) === d && Number(s.period) === p);
+                          const slot = viewingSlots.find(s => Number(s.day_of_week) === d && Number(s.period) === p);
                           return `
                             <td class="tt-cell" data-tt-cell="${d}-${p}">
                               ${slot ? `
@@ -2091,14 +2174,14 @@
               <div class="panel-head">
                 <h2 class="panel-title">📆 週間統合カレンダー（${weekDates[0]} 〜 ${weekDates[6]}）</h2>
                 <div class="row">
-                  <span class="badge b-info">大学授業</span>
+                  <span class="badge b-info">大学授業（${esc(activeTerm)}）</span>
                   <span class="badge b-warn">スケジュール</span>
                   <span class="badge b-danger">タスク締切</span>
                 </div>
               </div>
               <div class="week-grid">
                 ${weekDates.map((dStr, dow) => {
-                  const dCls = state.timetable.filter(s => Number(s.day_of_week) === dow);
+                  const dCls = activeSlots.filter(s => Number(s.day_of_week) === dow);
                   const dSch = state.schedules.filter(sc => (sc.start_at || '').startsWith(dStr));
                   const dDue = state.tasks.filter(t => t.status !== '完了' && (t.due_at || '').startsWith(dStr));
                   return `
@@ -2504,10 +2587,88 @@
           };
         });
 
+        // Quarter / Term Sheet Handlers
+        document.querySelectorAll('[data-term-tab]').forEach(btn => {
+          btn.onclick = () => {
+            ui.viewingTerm = btn.dataset.termTab;
+            ui.editingCell = null;
+            render();
+          };
+        });
+
+        const btnAddTerm = document.getElementById('btn-add-term');
+        if (btnAddTerm) btnAddTerm.onclick = () => {
+          const suggested = suggestNextQuarterName(state.settings.timetable_terms);
+          const name = prompt('追加する学期シート名を入力してください（例：4年春学期、集中講義など）:', suggested);
+          if (!name || !name.trim()) return;
+          const clean = name.trim();
+          if (state.settings.timetable_terms.includes(clean)) {
+            ui.viewingTerm = clean;
+            showToast(`「${clean}」シートはすでに存在するため切替えました`);
+            return render();
+          }
+          state.settings.timetable_terms.push(clean);
+          ui.viewingTerm = clean;
+          ui.editingCell = null;
+          saveState(state);
+          showToast(`時間割シート「${clean}」を追加しました`);
+          render();
+        };
+
+        const btnSetActiveTerm = document.getElementById('btn-set-active-term');
+        if (btnSetActiveTerm) btnSetActiveTerm.onclick = () => {
+          state.settings.active_term = ui.viewingTerm;
+          // Rebuild today's schedule so the new quarter's classes take effect immediately
+          buildDaySchedule(ui.selectedDate, true);
+          saveState(state);
+          showToast(`「${ui.viewingTerm}」を現在の時間割に設定し、タイムラインへ反映しました`);
+          render();
+        };
+
+        const btnRenameTerm = document.getElementById('btn-rename-term');
+        if (btnRenameTerm) btnRenameTerm.onclick = () => {
+          const oldName = ui.viewingTerm;
+          const next = prompt(`「${oldName}」の新しいシート名を入力してください:`, oldName);
+          if (!next || !next.trim() || next.trim() === oldName) return;
+          const clean = next.trim();
+          if (state.settings.timetable_terms.includes(clean)) {
+            return showToast(`「${clean}」はすでに使われています`);
+          }
+          createAutoBackup('rename_term');
+          state.settings.timetable_terms = state.settings.timetable_terms.map(t => (t === oldName ? clean : t));
+          if (state.settings.active_term === oldName) state.settings.active_term = clean;
+          state.timetable = state.timetable.map(s => (s.term === oldName ? { ...s, term: clean } : s));
+          ui.viewingTerm = clean;
+          saveState(state);
+          showToast(`シート名を「${clean}」へ変更しました`);
+          render();
+        };
+
+        const btnDeleteTerm = document.getElementById('btn-delete-term');
+        if (btnDeleteTerm) btnDeleteTerm.onclick = () => {
+          if (state.settings.timetable_terms.length <= 1) return;
+          const target = ui.viewingTerm;
+          const cnt = getTimetableForTerm(target).length;
+          if (!confirm(`シート「${target}」（${cnt}コマ）を削除しますか？（削除前に自動バックアップされます）`)) return;
+          createAutoBackup(`delete_term_${target}`);
+          state.settings.timetable_terms = state.settings.timetable_terms.filter(t => t !== target);
+          state.timetable = state.timetable.filter(s => (s.term || getActiveTerm()) !== target);
+          if (state.settings.active_term === target) {
+            state.settings.active_term = state.settings.timetable_terms[0];
+          }
+          ui.viewingTerm = state.settings.active_term;
+          ui.editingCell = null;
+          buildDaySchedule(ui.selectedDate, true);
+          saveState(state);
+          showToast(`シート「${target}」を削除しました（バックアップ済）`);
+          render();
+        };
+
         document.querySelectorAll('[data-tt-cell]').forEach(td => {
           td.onclick = () => {
             const [dow, period] = td.dataset.ttCell.split('-').map(Number);
-            const existing = state.timetable.find(s => Number(s.day_of_week) === dow && Number(s.period) === period) || null;
+            const termSlots = getTimetableForTerm(ui.viewingTerm);
+            const existing = termSlots.find(s => Number(s.day_of_week) === dow && Number(s.period) === period) || null;
             ui.editingCell = { dow, period, existing };
             render();
           };
@@ -2520,6 +2681,7 @@
           createAutoBackup('delete_timetable');
           state.timetable = state.timetable.filter(s => s.id !== ui.editingCell.existing.id);
           ui.editingCell = null;
+          if (ui.viewingTerm === getActiveTerm()) buildDaySchedule(ui.selectedDate, true);
           saveState(state);
           showToast('時間割枠を削除しました（バックアップ済）');
           render();
@@ -2531,6 +2693,7 @@
           const p = DEFAULT_PERIODS[period];
           const rec = {
             id: existing ? existing.id : nextId(),
+            term: ui.viewingTerm,
             day_of_week: dow,
             period,
             start_time: p.start,
@@ -2546,8 +2709,9 @@
             state.timetable.push(rec);
           }
           ui.editingCell = null;
+          if (ui.viewingTerm === getActiveTerm()) buildDaySchedule(ui.selectedDate, true);
           saveState(state);
-          showToast('時間割を保存しました');
+          showToast(`[${ui.viewingTerm}] 時間割を保存しました`);
           render();
         };
 
@@ -2664,6 +2828,8 @@
             state.tasks = JSON.parse(JSON.stringify(bk.data.tasks));
             state.schedules = JSON.parse(JSON.stringify(bk.data.schedules));
             state.dayPlans = JSON.parse(JSON.stringify(bk.data.dayPlans || {}));
+            ensureTermFields(state);
+            ui.viewingTerm = getActiveTerm();
             saveState(state);
             showToast('バックアップを復元しました');
             render();
@@ -2706,7 +2872,8 @@
             if (!Array.isArray(parsed.tasks) || !Array.isArray(parsed.timetable)) throw new Error('形式が不正です');
             createAutoBackup('before_paste_sync');
             const bks = state.backups;
-            state = { ...createEmptyState(), ...parsed, backups: bks };
+            state = ensureTermFields({ ...createEmptyState(), ...parsed, backups: bks });
+            ui.viewingTerm = getActiveTerm();
             saveState(state);
             showToast('別端末のデータを同期・反映しました！');
             render();
@@ -2722,6 +2889,7 @@
           const bks = state.backups;
           state = createSeedState();
           state.backups = bks;
+          ui.viewingTerm = getActiveTerm();
           saveState(state);
           showToast('サンプルデータを読み込みました');
           render();
@@ -2734,6 +2902,7 @@
           const bks = state.backups;
           state = createEmptyState();
           state.backups = bks;
+          ui.viewingTerm = getActiveTerm();
           saveState(state);
           showToast('クリーンな空の状態に戻しました');
           render();
@@ -2758,7 +2927,8 @@
           if (!Array.isArray(parsed.tasks) || !Array.isArray(parsed.timetable)) throw new Error('形式が不正です');
           createAutoBackup('before_json_import');
           const bks = state.backups;
-          state = { ...createEmptyState(), ...parsed, backups: bks };
+          state = ensureTermFields({ ...createEmptyState(), ...parsed, backups: bks });
+          ui.viewingTerm = getActiveTerm();
           saveState(state);
           showToast('JSONバックアップから復元しました');
           render();

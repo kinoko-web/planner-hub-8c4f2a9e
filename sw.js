@@ -1,4 +1,4 @@
-const CACHE_NAME = 'planner-hub-offline-v2';
+const CACHE_NAME = 'planner-hub-offline-v3';
 const ASSETS = [
   './',
   './index.html',
