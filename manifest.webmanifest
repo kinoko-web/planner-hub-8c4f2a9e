@@ -1,0 +1,25 @@
+{
+  "name": "Planner Hub | 個人タスク・時間割管理",
+  "short_name": "Planner Hub",
+  "description": "オフライン対応・サーバーレスの個人タスク・大学時間割・ポモドーロ自動編成・締切逆算計画アプリ",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f5f1",
+  "theme_color": "#2155cd",
+  "lang": "ja",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

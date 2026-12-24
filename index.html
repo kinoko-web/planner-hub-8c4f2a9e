@@ -1,0 +1,2780 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow, noarchive" />
+  <meta name="theme-color" content="#2155cd" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Planner Hub" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <title>Planner Hub Offline | サーバーレス・オフライン対応タスク＆時間割管理</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      padding-top: env(safe-area-inset-top, 0px);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      background: var(--background, #f6f5f1);
+      color: var(--foreground, #17191f);
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans JP", "Segoe UI", sans-serif;
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { font-family: inherit; font-size: inherit; color: inherit; }
+    button { cursor: pointer; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; }
+
+    /* Shell */
+    .shell { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
+    .sidebar {
+      background: var(--sidebar, var(--card, #ffffff));
+      border-right: 1px solid var(--border, #e4e1d8);
+      padding: 18px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 2px 6px; }
+    .brand-mark {
+      width: 32px; height: 32px; border-radius: 8px;
+      background: var(--primary, #2155cd); color: var(--primary-foreground, #ffffff);
+      display: grid; place-items: center; font-weight: 700; font-size: 14px; flex-shrink: 0;
+    }
+    .brand-title { font-weight: 700; font-size: 15px; letter-spacing: -0.02em; line-height: 1.2; }
+    .brand-sub { font-size: 12px; color: var(--muted-foreground, #6b7280); }
+
+    .nav { display: flex; flex-direction: column; gap: 4px; }
+    .nav-btn {
+      display: flex; align-items: center; gap: 9px; width: 100%;
+      padding: 9px 11px; border-radius: 9px; border: 1px solid transparent;
+      background: transparent; color: var(--muted-foreground, #4e5563);
+      font-weight: 500; text-align: left; transition: background 0.14s, color 0.14s;
+      white-space: nowrap;
+    }
+    .nav-btn:hover { background: var(--accent, rgba(33, 85, 205, 0.07)); color: var(--foreground, #17191f); }
+    .nav-btn.active {
+      background: color-mix(in srgb, var(--primary, #2155cd) 13%, transparent);
+      color: var(--primary, #2155cd);
+      font-weight: 600;
+    }
+
+    .sidebar-foot {
+      margin-top: auto;
+      padding: 11px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--card-border, var(--border, #e4e1d8));
+      background: var(--background, #f6f5f1);
+      font-size: 12px;
+      color: var(--muted-foreground, #4e5563);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 999px; margin-right: 6px; }
+    .dot-ok { background: var(--success, #16a34a); }
+    .dot-off { background: var(--warning, #d97706); }
+
+    .main { padding: 22px 26px 48px; max-width: 1280px; width: 100%; margin: 0 auto; min-width: 0; }
+    .page-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
+    .page-head h1 { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -0.02em; }
+    .page-head p { margin: 3px 0 0; font-size: 12px; color: var(--muted-foreground, #6b7280); }
+
+    /* Cards & Panels */
+    .panel {
+      background: var(--card, #ffffff);
+      border: 1px solid var(--card-border, var(--border, #e4e1d8));
+      border-radius: 12px;
+      padding: 16px 18px;
+      min-width: 0;
+    }
+    .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+    .panel-title { margin: 0; font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 7px; }
+
+    /* Layout helpers */
+    .stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+    .stack-sm { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .between { justify-content: space-between; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .two-col { display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; align-items: start; }
+    .two-col-eq { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+    .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+
+    .kpi {
+      background: var(--card, #ffffff);
+      border: 1px solid var(--card-border, var(--border, #e4e1d8));
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .kpi-lbl { font-size: 12px; color: var(--muted-foreground, #6b7280); }
+    .kpi-val { font-size: 21px; font-weight: 700; margin-top: 2px; }
+    .kpi-sub { font-size: 12px; color: var(--muted-foreground, #6b7280); margin-top: 2px; }
+
+    /* Buttons & Inputs */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 7px 13px; border-radius: 8px;
+      border: 1px solid var(--border, #d1cdc0);
+      background: var(--card, #ffffff);
+      color: var(--foreground, #17191f);
+      font-weight: 500; font-size: 13px; white-space: nowrap;
+      transition: background 0.14s, border-color 0.14s, opacity 0.14s;
+    }
+    .btn:hover:not(:disabled) { background: var(--accent, rgba(128, 128, 128, 0.08)); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--primary, #2155cd);
+      border-color: var(--primary, #2155cd);
+      color: var(--primary-foreground, #ffffff);
+    }
+    .btn-primary:hover:not(:disabled) { opacity: 0.92; background: var(--primary, #2155cd); }
+    .btn-danger {
+      color: var(--error, #c81e1e);
+      border-color: color-mix(in srgb, var(--error, #c81e1e) 35%, transparent);
+      background: color-mix(in srgb, var(--error, #c81e1e) 10%, transparent);
+    }
+    .btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
+    .btn-icon {
+      padding: 5px; border-radius: 6px; border: 1px solid transparent;
+      background: transparent; color: var(--muted-foreground, #6b7280);
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .btn-icon:hover { background: var(--accent, rgba(128, 128, 128, 0.12)); color: var(--foreground, #17191f); }
+
+    .input, .select, .textarea {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border, #d1cdc0);
+      background: var(--background, #ffffff);
+      color: var(--foreground, #17191f);
+      min-width: 0;
+    }
+    .input:focus, .select:focus, .textarea:focus {
+      outline: 2px solid color-mix(in srgb, var(--primary, #2155cd) 35%, transparent);
+      border-color: var(--primary, #2155cd);
+    }
+    .lbl { display: block; font-size: 12px; font-weight: 600; color: var(--muted-foreground, #4e5563); margin-bottom: 3px; }
+
+    /* Badges & Chips */
+    .badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      background: color-mix(in srgb, var(--foreground, #17191f) 8%, transparent);
+      color: var(--foreground, #374151); white-space: nowrap;
+    }
+    .b-danger { background: color-mix(in srgb, var(--error, #dc2626) 14%, transparent); color: var(--error, #c81e1e); }
+    .b-warn { background: color-mix(in srgb, var(--warning, #d97706) 16%, transparent); color: var(--warning, #b45309); }
+    .b-ok { background: color-mix(in srgb, var(--success, #16a34a) 15%, transparent); color: var(--success, #15803d); }
+    .b-info { background: color-mix(in srgb, var(--primary, #2155cd) 14%, transparent); color: var(--primary, #2155cd); }
+    .b-teal { background: rgba(15, 118, 110, 0.14); color: #0f766e; }
+
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 500;
+      border: 1px solid var(--border, #d6d3c8); background: var(--card, #ffffff);
+      color: var(--muted-foreground, #4e5563);
+    }
+    .chip:hover { background: var(--accent, rgba(128,128,128,0.08)); }
+    .chip.active {
+      background: var(--primary, #2155cd);
+      border-color: var(--primary, #2155cd);
+      color: var(--primary-foreground, #ffffff);
+    }
+
+    /* Quick Memo Box */
+    .intake-box {
+      background: var(--card, #ffffff);
+      border: 1px solid var(--border, #cfcbb8);
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin-bottom: 16px;
+    }
+    .intake-row { display: flex; gap: 8px; align-items: center; }
+    .clarify-box {
+      margin-top: 12px;
+      padding: 11px 13px;
+      border-radius: 9px;
+      border: 1px solid color-mix(in srgb, var(--warning, #d97706) 45%, transparent);
+      background: color-mix(in srgb, var(--warning, #d97706) 11%, transparent);
+    }
+
+    /* Timeline */
+    .tl-item {
+      display: grid; grid-template-columns: 102px minmax(0, 1fr) auto; gap: 10px; align-items: center;
+      padding: 10px 12px; border-radius: 9px;
+      border: 1px solid var(--card-border, var(--border, #e4e1d8));
+      border-left: 4px solid var(--primary, #2155cd);
+      background: var(--card, #ffffff);
+    }
+    .tl-item.t-timetable { border-left-color: #1d4ed8; background: color-mix(in srgb, #1d4ed8 6%, var(--card, #ffffff)); }
+    .tl-item.t-schedule { border-left-color: #ea580c; background: color-mix(in srgb, #ea580c 6%, var(--card, #ffffff)); }
+    .tl-item.t-task_work { border-left-color: #0f766e; }
+    .tl-item.t-break { border-left-color: #94a3b8; background: var(--background, #f6f5f1); padding: 6px 12px; color: var(--muted-foreground, #6b7280); }
+    .tl-time { font-size: 12px; font-weight: 600; color: var(--muted-foreground, #4e5563); }
+
+    /* Task Cards */
+    .task-card {
+      padding: 11px 13px; border-radius: 9px;
+      border: 1px solid var(--card-border, var(--border, #e4e1d8));
+      background: var(--card, #ffffff);
+      cursor: pointer; display: flex; flex-direction: column; gap: 7px;
+      transition: border-color 0.14s;
+    }
+    .task-card:hover { border-color: var(--muted-foreground, #9ca3af); }
+    .task-card.selected { border-color: var(--primary, #2155cd); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary, #2155cd) 18%, transparent); }
+    .prog-track { height: 6px; width: 100%; border-radius: 999px; background: color-mix(in srgb, var(--foreground, #17191f) 10%, transparent); overflow: hidden; }
+    .prog-fill { height: 100%; background: #0f766e; transition: width 0.2s; }
+
+    /* Timetable & Week Grid */
+    .table-wrap { overflow-x: auto; width: 100%; }
+    .tt-table { width: 100%; min-width: 640px; border-collapse: collapse; table-layout: fixed; }
+    .tt-table th, .tt-table td { border: 1px solid var(--border, #e4e1d8); padding: 7px; vertical-align: top; }
+    .tt-table th { background: var(--background, #f6f5f1); font-size: 12px; font-weight: 600; text-align: center; }
+    .tt-cell { min-height: 70px; cursor: pointer; }
+    .tt-cell:hover { background: var(--accent, rgba(33, 85, 205, 0.05)); }
+    .tt-card {
+      border-left: 3px solid var(--primary, #2155cd);
+      background: color-mix(in srgb, var(--primary, #2155cd) 10%, transparent);
+      border-radius: 6px; padding: 5px 7px; font-size: 12px;
+    }
+    .week-grid { display: grid; grid-template-columns: repeat(7, minmax(120px, 1fr)); gap: 8px; overflow-x: auto; }
+    .week-col {
+      border: 1px solid var(--border, #e4e1d8); border-radius: 9px;
+      background: var(--background, #f6f5f1); padding: 8px; min-height: 190px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .week-col.is-today { border-color: var(--primary, #2155cd); background: color-mix(in srgb, var(--primary, #2155cd) 6%, var(--background, #f6f5f1)); }
+    .week-ev {
+      background: var(--card, #ffffff); border: 1px solid var(--border, #e4e1d8);
+      border-left: 3px solid var(--primary, #2155cd); border-radius: 6px; padding: 5px 6px; font-size: 12px;
+    }
+
+    /* Notification Preview */
+    .preview-pre {
+      background: #16181e; color: #eef2f7;
+      padding: 14px; border-radius: 9px; font-size: 12px; line-height: 1.65;
+      white-space: pre-wrap; max-height: 360px; overflow-y: auto; margin: 0;
+    }
+
+    .toast {
+      position: fixed; right: 20px; bottom: 20px; z-index: 999;
+      background: #17191f; color: #ffffff; padding: 10px 15px;
+      border-radius: 9px; font-size: 13px; font-weight: 500;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+      display: none;
+    }
+    .toast.show { display: block; }
+    .hidden { display: none !important; }
+    .muted { color: var(--muted-foreground, #6b7280); font-size: 12px; }
+
+    @media (max-width: 960px) {
+      .shell { grid-template-columns: 1fr; }
+      .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border, #e4e1d8); padding: 12px; gap: 10px; }
+      .nav { flex-direction: row; overflow-x: auto; }
+      .sidebar-foot { display: none; }
+      .main { padding: 16px 14px 40px; }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .two-col, .two-col-eq, .form-grid { grid-template-columns: 1fr; }
+      .intake-row { flex-direction: column; align-items: stretch; }
+      .tl-item { grid-template-columns: 1fr; gap: 4px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">PH</div>
+        <div>
+          <div class="brand-title">Planner Hub</div>
+          <div class="brand-sub">Serverless Offline</div>
+        </div>
+      </div>
+
+      <nav class="nav" id="main-nav">
+        <button class="nav-btn active" data-tab="today">📋 今日のダッシュボード</button>
+        <button class="nav-btn" data-tab="tasks">✅ タスク＆逆算計画</button>
+        <button class="nav-btn" data-tab="timetable">📅 時間割＆週間予定</button>
+        <button class="nav-btn" data-tab="settings">🔔 通知・バックアップ設定</button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div id="net-status"><span class="status-dot dot-ok"></span>オフライン動作OK</div>
+        <div class="mono" id="sidebar-clock">Asia/Tokyo</div>
+        <div class="muted" id="sidebar-window">作業枠 07:00–24:00</div>
+        <div class="muted">データ保存: ブラウザ内 (localStorage)</div>
+      </div>
+    </aside>
+
+    <main class="main" id="app-root"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <input type="file" id="ics-upload-input" accept=".ics,text/calendar" class="hidden" />
+  <input type="file" id="json-upload-input" accept=".json,application/json" class="hidden" />
+
+  <script>
+    (() => {
+      'use strict';
+
+      // ============================================================
+      // 1. Strict Domain Constants (AGENTS.md compliant)
+      // ============================================================
+      const STORAGE_KEY = 'planner_hub_offline_v1';
+      const TASK_CATEGORIES = [
+        '大学IDその他課題',
+        '大学音響課題',
+        '大学自習復習',
+        'サークル仕事',
+        '家事バイト等その他',
+      ];
+      const SCHEDULE_CATEGORIES = [
+        '大学授業',
+        'サークル',
+        '外出',
+        '遊び',
+        'バイト',
+        '締め切り',
+        'その他',
+      ];
+      const CIRCLE_SUBCATEGORIES = ['3研', 'TRP', '5研', 'その他'];
+      const TASK_STATUSES = ['未着手', '進行中', '完了', '保留'];
+      const PRIORITIES = ['高', '中', '低'];
+      const DAY_NAMES_JA = ['月', '火', '水', '木', '金', '土', '日'];
+      const DEFAULT_PERIODS = {
+        1: { start: '08:40', end: '10:10' },
+        2: { start: '10:30', end: '12:00' },
+        3: { start: '13:00', end: '14:30' },
+        4: { start: '14:50', end: '16:20' },
+        5: { start: '16:40', end: '18:10' },
+      };
+      const DEFAULT_TASK_REMIND = {
+        '大学IDその他課題': 1440,
+        '大学音響課題': 1440,
+        '大学自習復習': 180,
+        'サークル仕事': 720,
+        '家事バイト等その他': 180,
+      };
+      const DEFAULT_SCHED_REMIND = {
+        '大学授業': 20,
+        'サークル': 60,
+        '外出': 90,
+        '遊び': 60,
+        'バイト': 90,
+        '締め切り': 1440,
+        'その他': 60,
+      };
+      const CAT_COLORS = {
+        '大学IDその他課題': '#2563EB',
+        '大学音響課題': '#0D9488',
+        '大学自習復習': '#4F46E5',
+        'サークル仕事': '#D97706',
+        '家事バイト等その他': '#64748B',
+        '大学授業': '#1D4ED8',
+        'サークル': '#EA580C',
+        '外出': '#0891B2',
+        '遊び': '#16A34A',
+        'バイト': '#B45309',
+        '締め切り': '#DC2626',
+        'その他': '#475569',
+      };
+      const PHASE_TEMPLATES = {
+        '大学音響課題': [
+          '課題要件・実験データの確認と構成案作成',
+          '音響解析・グラフ/スペクトログラム生成',
+          '本文ドラフト執筆・考察まとめ',
+          '参考文献整形・最終チェック＆提出',
+        ],
+        '大学IDその他課題': [
+          '課題要件の整理・リサーチ・参考事例収集',
+          'アイデア出し・構成/ワイヤーフレーム設計',
+          '実制作・プロトタイプ/資料仕上げ',
+          'ブラッシュアップ・提出物最終確認',
+        ],
+        '大学自習復習': [
+          '講義ノート・範囲の確認と重要論点リスト化',
+          '演習問題・過去問の集中演習',
+          '苦手箇所の解き直し・まとめノート整理',
+        ],
+        'サークル仕事': [
+          '要件整理・関係者確認・必要素材リストアップ',
+          '実作業（資料・手配・機材リスト等）の遂行',
+          '最終レビュー・メンバー共有＆完了報告',
+        ],
+        '家事バイト等その他': [
+          '事前準備・必要物の確認',
+          'メイン作業の実行',
+          '片付け・最終確認',
+        ],
+      };
+
+      // ============================================================
+      // 2. Asia/Tokyo Deterministic Date/Time Helpers
+      // ============================================================
+      function nowJstParts() {
+        const d = new Date();
+        const fmt = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Tokyo',
+          year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+        });
+        const parts = Object.fromEntries(fmt.formatToParts(d).map(p => [p.type, p.value]));
+        const h = parts.hour === '24' ? '00' : parts.hour;
+        return {
+          y: Number(parts.year),
+          m: Number(parts.month),
+          day: Number(parts.day),
+          h: Number(h),
+          min: Number(parts.minute),
+          dateStr: `${parts.year}-${parts.month}-${parts.day}`,
+          timeStr: `${h}:${parts.minute}`,
+          iso: `${parts.year}-${parts.month}-${parts.day}T${h}:${parts.minute}+09:00`,
+        };
+      }
+
+      function addDaysStr(dateStr, offset) {
+        const [y, m, d] = dateStr.split('-').map(Number);
+        const dt = new Date(Date.UTC(y, m - 1, d + offset));
+        return dt.toISOString().slice(0, 10);
+      }
+
+      function weekdayMon0(dateStr) {
+        const [y, m, d] = dateStr.split('-').map(Number);
+        const jsDow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+        return jsDow === 0 ? 6 : jsDow - 1;
+      }
+
+      function hhmmToMin(hhmm) {
+        const [h, m] = String(hhmm).split(':').map(Number);
+        if (h === 24 && m === 0) return 1440;
+        return Math.max(0, Math.min(1440, (h || 0) * 60 + (m || 0)));
+      }
+
+      function minToHhmm(total) {
+        const c = Math.max(0, Math.min(1440, Math.round(total)));
+        if (c === 1440) return '24:00';
+        const h = Math.floor(c / 60);
+        const m = c % 60;
+        return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+      }
+
+      function shiftIsoMinutes(iso, deltaMin) {
+        if (!iso) return null;
+        const ms = new Date(iso).getTime() + deltaMin * 60000;
+        if (Number.isNaN(ms)) return null;
+        const dt = new Date(ms + 9 * 3600000);
+        const y = dt.getUTCFullYear();
+        const mo = String(dt.getUTCMonth() + 1).padStart(2, '0');
+        const da = String(dt.getUTCDate()).padStart(2, '0');
+        const hh = String(dt.getUTCHours()).padStart(2, '0');
+        const mm = String(dt.getUTCMinutes()).padStart(2, '0');
+        return `${y}-${mo}-${da}T${hh}:${mm}+09:00`;
+      }
+
+      function minsToPomos(mins, unit = 25) {
+        return Math.max(1, Math.ceil(Math.max(5, Number(mins) || 25) / unit));
+      }
+
+      function uid(prefix = 'id') {
+        return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      }
+
+      function esc(s) {
+        return String(s ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      // ============================================================
+      // 3. Initial Seed Data & LocalStorage Persistence + Backups
+      // ============================================================
+      function createSeedState() {
+        const today = nowJstParts().dateStr;
+        const mkIso = (offset, hh, mm = 0) =>
+          `${addDaysStr(today, offset)}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}+09:00`;
+
+        const timetable = [
+          { id: 1, day_of_week: 0, period: 2, start_time: '10:30', end_time: '12:00', subject_name: '音響信号処理', room: '3号館 302', instructor: '佐藤教授', notes: 'Python演習あり・ノートPC持参' },
+          { id: 2, day_of_week: 0, period: 4, start_time: '14:50', end_time: '16:20', subject_name: 'インタラクションデザイン論', room: 'デザイン棟 201', instructor: '高橋准教授', notes: 'グループワーク発表' },
+          { id: 3, day_of_week: 1, period: 1, start_time: '08:40', end_time: '10:10', subject_name: 'デジタルオーディオ基礎', room: '音響スタジオB', instructor: '鈴木教授', notes: 'ヘッドホン持参' },
+          { id: 4, day_of_week: 1, period: 3, start_time: '13:00', end_time: '14:30', subject_name: 'プロダクト設計演習', room: '工房A', instructor: '田中講師', notes: 'プロトタイプ講評' },
+          { id: 5, day_of_week: 2, period: 2, start_time: '10:30', end_time: '12:00', subject_name: '音響心理・知覚実験', room: '実験室104', instructor: '佐藤教授', notes: 'レポート課題が出やすい' },
+          { id: 6, day_of_week: 2, period: 4, start_time: '14:50', end_time: '16:20', subject_name: 'デザインリサーチ手法', room: '2号館 405', instructor: '伊藤教授', notes: 'インタビュー分析' },
+          { id: 7, day_of_week: 3, period: 2, start_time: '10:30', end_time: '12:00', subject_name: '空間音響システム', room: '音響スタジオA', instructor: '鈴木教授', notes: 'Max/MSP実習' },
+          { id: 8, day_of_week: 3, period: 5, start_time: '16:40', end_time: '18:10', subject_name: 'メディア表現特論', room: '講義棟 101', instructor: '山本教授', notes: 'リアクションペーパー締切当日' },
+          { id: 9, day_of_week: 4, period: 1, start_time: '08:40', end_time: '10:10', subject_name: '英語プレゼンテーション', room: '語学棟 203', instructor: 'Smith', notes: 'スライド準備' },
+          { id: 10, day_of_week: 4, period: 3, start_time: '13:00', end_time: '14:30', subject_name: '音響工学ゼミ', room: '研究室 502', instructor: '佐藤教授', notes: '進捗報告' },
+        ];
+
+        const tasks = [
+          {
+            id: 1,
+            title: '音響心理実験レポート執筆・グラフ作成',
+            category: '大学音響課題',
+            subcategory: null,
+            status: '進行中',
+            priority: '高',
+            due_at: mkIso(2, 23, 59),
+            estimated_minutes: 150,
+            pomodoro_count: 6,
+            remind_at: mkIso(1, 23, 59),
+            notes: '聴取実験データをまとめて考察2000字＋スペクトログラム図表',
+            steps: [
+              { id: 101, step_order: 1, title: '実験データ集計＆スペクトログラム図表生成', target_date: today, estimated_minutes: 50, pomodoro_count: 2, status: '進行中' },
+              { id: 102, step_order: 2, title: '結果・考察ドラフト2000字執筆', target_date: addDaysStr(today, 1), estimated_minutes: 75, pomodoro_count: 3, status: '未着手' },
+              { id: 103, step_order: 3, title: '参考文献整形・PDF最終確認＆提出', target_date: addDaysStr(today, 2), estimated_minutes: 25, pomodoro_count: 1, status: '未着手' },
+            ],
+          },
+          {
+            id: 2,
+            title: 'IDプロダクト設計 ワイヤーフレーム提出',
+            category: '大学IDその他課題',
+            subcategory: null,
+            status: '未着手',
+            priority: '高',
+            due_at: mkIso(1, 17, 0),
+            estimated_minutes: 75,
+            pomodoro_count: 3,
+            remind_at: mkIso(0, 17, 0),
+            notes: 'Figmaプロトタイプ共有リンクをLMSへ提出',
+            steps: [],
+          },
+          {
+            id: 3,
+            title: 'TRP ライブ音響機材リスト確認＆発注書作成',
+            category: 'サークル仕事',
+            subcategory: 'TRP',
+            status: '未着手',
+            priority: '中',
+            due_at: mkIso(3, 20, 0),
+            estimated_minutes: 50,
+            pomodoro_count: 2,
+            remind_at: mkIso(3, 8, 0),
+            notes: 'マイク本数とケーブル長を3研共有シートと突き合わせ',
+            steps: [],
+          },
+          {
+            id: 4,
+            title: '音響信号処理 フーリエ変換の演習問題復習',
+            category: '大学自習復習',
+            subcategory: null,
+            status: '未着手',
+            priority: '中',
+            due_at: mkIso(4, 21, 0),
+            estimated_minutes: 50,
+            pomodoro_count: 2,
+            remind_at: mkIso(4, 18, 0),
+            notes: '小テスト対策（第4〜6回）',
+            steps: [],
+          },
+          {
+            id: 5,
+            title: '来月シフト希望提出＆日用品買い出し',
+            category: '家事バイト等その他',
+            subcategory: null,
+            status: '未着手',
+            priority: '低',
+            due_at: mkIso(1, 22, 0),
+            estimated_minutes: 25,
+            pomodoro_count: 1,
+            remind_at: mkIso(1, 19, 0),
+            notes: 'シフトアプリから提出',
+            steps: [],
+          },
+        ];
+
+        const schedules = [
+          { id: 1, title: '3研 定例ミーティング', category: 'サークル', subcategory: '3研', start_at: mkIso(0, 18, 30), end_at: mkIso(0, 20, 0), location: '学生会館 204', notes: '次期展示会の機材担当決め', source: 'local', external_uid: 'seed-sched-1@planner-offline' },
+          { id: 2, title: 'カフェアルバイト（ディナーシフト）', category: 'バイト', subcategory: null, start_at: mkIso(1, 18, 30), end_at: mkIso(1, 22, 0), location: '駅前カフェ', notes: '', source: 'local', external_uid: 'seed-sched-2@planner-offline' },
+          { id: 3, title: 'IDワイヤーフレーム提出締切', category: '締め切り', subcategory: null, start_at: mkIso(1, 17, 0), end_at: mkIso(1, 17, 30), location: '', notes: 'LMS提出厳守', source: 'local', external_uid: 'seed-sched-3@planner-offline' },
+          { id: 4, title: '友人とライブハウス見学', category: '遊び', subcategory: null, start_at: mkIso(3, 19, 0), end_at: mkIso(3, 21, 30), location: '下北沢', notes: '', source: 'local', external_uid: 'seed-sched-4@planner-offline' },
+        ];
+
+        return {
+          version: 1,
+          nextId: 200,
+          settings: {
+            work_start: '07:00',
+            work_end: '24:00',
+            pomodoro_minutes: 25,
+            short_break_minutes: 5,
+            long_break_minutes: 15,
+            long_break_interval: 4,
+            transition_buffer_minutes: 10,
+            discord_webhook_url: '',
+          },
+          timetable,
+          tasks,
+          schedules,
+          dayPlans: {},
+          notifyLogs: [],
+          backups: [],
+        };
+      }
+
+      function createEmptyState() {
+        return {
+          version: 1,
+          nextId: 200,
+          settings: {
+            work_start: '07:00',
+            work_end: '24:00',
+            pomodoro_minutes: 25,
+            short_break_minutes: 5,
+            long_break_minutes: 15,
+            long_break_interval: 4,
+            transition_buffer_minutes: 10,
+            discord_webhook_url: '',
+          },
+          timetable: [],
+          tasks: [],
+          schedules: [],
+          dayPlans: {},
+          notifyLogs: [],
+          backups: [],
+        };
+      }
+
+      function loadState() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && Array.isArray(parsed.tasks) && Array.isArray(parsed.timetable)) {
+              return parsed;
+            }
+          }
+        } catch (e) {
+          console.warn('localStorage load failed, starting clean:', e);
+        }
+        const empty = createEmptyState();
+        saveState(empty);
+        return empty;
+      }
+
+      function saveState(st) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(st));
+        } catch (e) {
+          showToast('保存容量エラー: 古いバックアップを削除してください');
+        }
+      }
+
+      function createAutoBackup(reason) {
+        const snap = {
+          id: uid('bk'),
+          reason,
+          created_at: nowJstParts().iso,
+          data: {
+            settings: state.settings,
+            timetable: state.timetable,
+            tasks: state.tasks,
+            schedules: state.schedules,
+            dayPlans: state.dayPlans,
+          },
+        };
+        state.backups = [snap, ...(state.backups || [])].slice(0, 15);
+      }
+
+      function nextId() {
+        state.nextId = (state.nextId || 200) + 1;
+        return state.nextId;
+      }
+
+      let state = loadState();
+
+      // ============================================================
+      // 4. Deterministic Natural-Language Memo Parser (7 Fields + Ambiguity Guard)
+      // ============================================================
+      const WEEKDAY_MAP = { '月': 0, '火': 1, '水': 2, '木': 3, '金': 4, '土': 5, '日': 6 };
+      const VAGUE_TIME_WORDS = ['夕方', '朝方', '昼頃', '昼ごろ', '夜頃', '夜ごろ', '午前中', '午後', '夜'];
+      const VAGUE_DATE_WORDS = ['今週中', '来週中', 'そのうち', '近いうち', 'なるべく早く', '今月中', '月末頃', 'どこか', 'くらい'];
+
+      function nextWeekdayDate(baseStr, targetDow, weekOffset = 0) {
+        const curDow = weekdayMon0(baseStr);
+        if (weekOffset >= 1) {
+          let toNextMon = (7 - curDow) % 7;
+          if (toNextMon === 0) toNextMon = 7;
+          return addDaysStr(baseStr, toNextMon + (weekOffset - 1) * 7 + targetDow);
+        }
+        const diff = (targetDow - curDow + 7) % 7;
+        return addDaysStr(baseStr, diff);
+      }
+
+      function detectCircleSub(text) {
+        const u = text.toUpperCase();
+        if (text.includes('3研') || text.includes('３研') || text.includes('三研')) return '3研';
+        if (u.includes('TRP')) return 'TRP';
+        if (text.includes('5研') || text.includes('５研') || text.includes('五研')) return '5研';
+        return null;
+      }
+
+      function parseNaturalMemo(rawText) {
+        const raw = rawText.trim();
+        const now = nowJstParts();
+        const baseDate = now.dateStr;
+        const sub = detectCircleSub(raw);
+
+        const schedKws = ['ミーティング', 'MTG', 'mtg', '会議', '打ち合わせ', '打合せ', '集合', '練習', '部活', 'ライブ', '飲み会', '食事', 'ランチ', 'ディナー', '遊び', '映画', '旅行', '外出', '通院', '歯医者', '美容院', 'シフト', 'バイト', '出勤', '面談', '講義', '授業', 'ゼミ', '補講'];
+        const taskKws = ['レポート', '課題', '提出', '宿題', 'スライド', '作成', '執筆', 'まとめ', '復習', '予習', '勉強', '演習', 'テスト対策', '小テスト', '実装', '設計', '制作', '買う', '買い出し', '掃除', '洗濯', '整理', '確認', '発注', '連絡', '申請', '準備', 'まで', '締切', '締め切り'];
+
+        const hasDeadline = /(までに|まで|締切|締め切り|期限)/.test(raw);
+        const hasRange = /\d{1,2}(:\d{2}|時(\d{1,2}分|半)?)\s*[〜～~\-－ーから]+/.test(raw);
+        const hasSchedKw = schedKws.some(k => raw.includes(k));
+        const hasTaskKw = taskKws.some(k => raw.includes(k));
+
+        let kind = 'タスク';
+        if (hasDeadline && !(hasSchedKw && hasRange)) kind = 'タスク';
+        else if (hasSchedKw && !(hasTaskKw && hasDeadline)) kind = 'スケジュール';
+        else if (hasRange && !hasTaskKw) kind = 'スケジュール';
+
+        let category = '家事バイト等その他';
+        let subcategory = null;
+        if (kind === 'タスク') {
+          if (['音響', 'スペクトログラム', 'フーリエ', 'オーディオ', '波形', '聴取', 'Max/MSP', 'ミキシング', 'DAW'].some(k => raw.includes(k))) {
+            category = ['復習', '予習', '自習', '勉強', 'テスト対策'].some(k => raw.includes(k)) ? '大学自習復習' : '大学音響課題';
+          } else if (sub || ['サークル', '部活', '機材', 'ライブ準備', '会計', '幹事'].some(k => raw.includes(k))) {
+            category = 'サークル仕事';
+            subcategory = sub || 'その他';
+          } else if (['復習', '予習', '自習', '勉強', '暗記', 'ノート整理', 'テスト対策'].some(k => raw.includes(k))) {
+            category = '大学自習復習';
+          } else if (['家事', 'バイト', 'シフト', '買い物', '買い出し', '洗濯', '掃除', '振込', '役所', '病院'].some(k => raw.includes(k))) {
+            category = '家事バイト等その他';
+          } else if (['ID', 'デザイン', 'レポート', '課題', '提出', '授業', 'ゼミ', '講義', 'LMS', '英語', '論文'].some(k => raw.includes(k))) {
+            category = '大学IDその他課題';
+          }
+        } else {
+          if (['授業', '講義', '補講', 'ゼミ', '演習'].some(k => raw.includes(k))) category = '大学授業';
+          else if (sub || ['サークル', '部活', 'ミーティング', 'MTG', 'mtg', '練習'].some(k => raw.includes(k))) {
+            category = 'サークル';
+            subcategory = sub || 'その他';
+          } else if (['バイト', 'シフト', '出勤'].some(k => raw.includes(k))) category = 'バイト';
+          else if (['遊び', '飲み会', '映画', 'ライブ', 'カラオケ', 'ゲーム', '友達', '友人'].some(k => raw.includes(k))) category = '遊び';
+          else if (['外出', '歯医者', '病院', '通院', '美容院', '買い物', '出かける', '訪問'].some(k => raw.includes(k))) category = '外出';
+          else if (['締切', '締め切り', '提出日'].some(k => raw.includes(k))) category = '締め切り';
+          else category = 'その他';
+        }
+
+        const clarifications = [];
+        const notesFromParser = [];
+
+        let resolvedDate = null;
+        let dateAmbiguous = false;
+        const mYmd = raw.match(/(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?/);
+        const mMd = raw.match(/(?<!\d)(\d{1,2})[/月](\d{1,2})日?/);
+        const mDow = raw.match(/(再来週|来週|今週)?の?([月火水木金土日])(曜日|曜)?/);
+
+        if (mYmd) {
+          resolvedDate = `${mYmd[1]}-${String(mYmd[2]).padStart(2, '0')}-${String(mYmd[3]).padStart(2, '0')}`;
+        } else if (mMd) {
+          const yr = now.y;
+          resolvedDate = `${yr}-${String(mMd[1]).padStart(2, '0')}-${String(mMd[2]).padStart(2, '0')}`;
+        } else if (raw.includes('明後日') || raw.includes('あさって')) {
+          resolvedDate = addDaysStr(baseDate, 2);
+        } else if (raw.includes('明日') || raw.includes('あした')) {
+          resolvedDate = addDaysStr(baseDate, 1);
+        } else if (raw.includes('今日') || raw.includes('本日')) {
+          resolvedDate = baseDate;
+        } else if (mDow) {
+          const offset = mDow[1] === '来週' ? 1 : mDow[1] === '再来週' ? 2 : 0;
+          resolvedDate = nextWeekdayDate(baseDate, WEEKDAY_MAP[mDow[2]], offset);
+        } else {
+          const vagueDate = VAGUE_DATE_WORDS.find(w => raw.includes(w));
+          if (vagueDate || raw.includes('来週') || raw.includes('今週')) {
+            dateAmbiguous = true;
+            const sugs = [...new Set([
+              addDaysStr(baseDate, 2),
+              addDaysStr(baseDate, 5),
+              nextWeekdayDate(baseDate, 4, raw.includes('来週') ? 1 : 0),
+            ])].sort();
+            clarifications.push({
+              field: 'date',
+              question: `「${vagueDate || '今週/来週'}」の具体的な日付を確定してください（Asia/Tokyo）。`,
+              suggestions: sugs,
+            });
+          } else if (kind === 'スケジュール') {
+            dateAmbiguous = true;
+            clarifications.push({
+              field: 'date',
+              question: 'スケジュールの開催日が指定されていません。どの日付で登録しますか？',
+              suggestions: [baseDate, addDaysStr(baseDate, 1), addDaysStr(baseDate, 2)],
+            });
+          }
+        }
+
+        let startHm = null;
+        let endHm = null;
+        let timeAmbiguous = false;
+        const mRC = raw.match(/(\d{1,2}):(\d{2})\s*[〜～~\-－ーから]+\s*(\d{1,2}):(\d{2})/);
+        const mRJ = raw.match(/(\d{1,2})時(?:(\d{1,2})分|(半))?\s*[〜～~\-－ーから]+\s*(?:(\d{1,2})時(?:(\d{1,2})分|(半))?)?/);
+        const mSC = raw.match(/(\d{1,2}):(\d{2})/);
+        const mSJ = raw.match(/(\d{1,2})時(?:(\d{1,2})分|(半))?/);
+
+        const normHm = (h, m, half) => {
+          const hh = Math.min(23, Math.max(0, Number(h)));
+          const mm = half ? 30 : Math.min(59, Math.max(0, Number(m || 0)));
+          return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+        };
+
+        if (mRC) {
+          startHm = normHm(mRC[1], mRC[2], false);
+          endHm = normHm(mRC[3], mRC[4], false);
+        } else if (mRJ) {
+          startHm = normHm(mRJ[1], mRJ[2], Boolean(mRJ[3]));
+          if (mRJ[4]) endHm = normHm(mRJ[4], mRJ[5], Boolean(mRJ[6]));
+        } else if (mSC) {
+          startHm = normHm(mSC[1], mSC[2], false);
+        } else if (mSJ) {
+          startHm = normHm(mSJ[1], mSJ[2], Boolean(mSJ[3]));
+        } else {
+          const vagueTime = VAGUE_TIME_WORDS.find(w => raw.includes(w));
+          if (vagueTime) {
+            timeAmbiguous = true;
+            clarifications.push({
+              field: 'time',
+              question: `「${vagueTime}」の具体的な時刻を確定してください。`,
+              suggestions: ['夕方', '夜', '夜頃', '夜ごろ'].includes(vagueTime)
+                ? ['17:00', '18:00', '19:00']
+                : ['09:00', '10:00', '13:00'],
+            });
+          } else if (kind === 'スケジュール') {
+            timeAmbiguous = true;
+            clarifications.push({
+              field: 'time',
+              question: 'スケジュールの開始時刻が指定されていません。何時からですか？',
+              suggestions: ['10:00', '13:00', '18:00', '19:00'],
+            });
+          }
+        }
+
+        let estMin = 25;
+        const mPomo = raw.match(/(\d+)\s*(ポモドーロ|ポモ|pomo)/i);
+        const mHour = raw.match(/(\d+(?:\.\d+)?)\s*(時間|h|H)(?!後|前)/);
+        const mMin = raw.match(/(\d+)\s*分(?!前|後)/);
+        if (mPomo) estMin = Math.max(1, Number(mPomo[1])) * 25;
+        else if (mHour) estMin = Math.max(25, Math.round(Number(mHour[1]) * 60));
+        else if (mMin && !/\d+時\d+分/.test(raw)) estMin = Math.max(25, Number(mMin[1]));
+        else if (['レポート', '論文', '制作', 'プロトタイプ', 'スライド'].some(k => raw.includes(k))) estMin = 100;
+        else if (['課題', '演習', '設計', '実装', 'まとめ'].some(k => raw.includes(k))) estMin = 50;
+        else if (['大学音響課題', '大学IDその他課題'].includes(category)) estMin = 75;
+        else if (kind === 'スケジュール') estMin = 60;
+
+        let priority = '中';
+        if (['至急', '急ぎ', '最優先', '絶対', 'やばい', '重要', '必須'].some(k => raw.includes(k))) priority = '高';
+        else if (['低め', 'いつでも', '余裕', 'そのうち'].some(k => raw.includes(k))) priority = '低';
+        else if (resolvedDate && (new Date(resolvedDate) - new Date(baseDate)) / 86400000 <= 2) priority = '高';
+        else if (['大学音響課題', '大学IDその他課題'].includes(category)) priority = '高';
+
+        let due_at = null, start_at = null, end_at = null, remind_at = null;
+        if (kind === 'タスク') {
+          if (resolvedDate && !dateAmbiguous && !timeAmbiguous) {
+            const hm = startHm || '23:59';
+            if (!startHm) notesFromParser.push('時刻未指定の締切のため 23:59 (JST) を既定値に設定');
+            due_at = `${resolvedDate}T${hm}+09:00`;
+            remind_at = shiftIsoMinutes(due_at, -(DEFAULT_TASK_REMIND[category] || 180));
+          }
+        } else if (resolvedDate && startHm && !dateAmbiguous && !timeAmbiguous) {
+          start_at = `${resolvedDate}T${startHm}+09:00`;
+          if (endHm) {
+            end_at = `${resolvedDate}T${endHm}+09:00`;
+            const diff = Math.max(25, hhmmToMin(endHm) - hhmmToMin(startHm));
+            estMin = diff;
+          } else {
+            const dur = ['サークル', '遊び'].includes(category) ? 90 : 60;
+            end_at = `${resolvedDate}T${minToHhmm(Math.min(1439, hhmmToMin(startHm) + dur))}+09:00`;
+            notesFromParser.push(`終了時刻未指定のため開始から${dur}分後を既定値に設定`);
+          }
+          remind_at = shiftIsoMinutes(start_at, -(DEFAULT_SCHED_REMIND[category] || 60));
+        }
+
+        let title = raw;
+        [
+          /(再来週|来週|今週)の?[月火水木金土日](曜日|曜)?/g,
+          /[月火水木金土日](曜日|曜)/g,
+          /(今日|本日|明日|あした|明後日|あさって|今週中|来週中|来週|今月中|そのうち|近いうち)/g,
+          /\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?/g,
+          /\d{1,2}[/月]\d{1,2}日?/g,
+          /\d{1,2}:\d{2}\s*[〜～~\-－ーから]+\s*\d{1,2}:\d{2}/g,
+          /\d{1,2}時(\d{1,2}分|半)?\s*[〜～~\-－ーから]+\s*(\d{1,2}時(\d{1,2}分|半)?)?/g,
+          /\d{1,2}:\d{2}/g,
+          /\d{1,2}時(\d{1,2}分|半)?/g,
+          /(までに|まで|から|くらいに|くらい|頃に|頃)/g,
+          /(夕方|午前中|午後|朝方|昼頃|昼ごろ|夜頃|夜ごろ)/g,
+        ].forEach(rx => { title = title.replace(rx, ' '); });
+        title = title.replace(/^\s*[のにをへ、,　]+\s*/, '').replace(/\s+/g, ' ').replace(/^[ 、,・\-ー〜～]+|[ 、,・\-ー〜～]+$/g, '');
+        if (title.length < 2) title = raw;
+
+        return {
+          raw_text: raw,
+          needs_clarification: clarifications.length > 0,
+          clarifications,
+          notes_from_parser: notesFromParser,
+          extracted: {
+            title,
+            kind,
+            category,
+            subcategory,
+            due_at,
+            start_at,
+            end_at,
+            estimated_minutes: estMin,
+            pomodoro_count: minsToPomos(estMin, state.settings.pomodoro_minutes),
+            priority,
+            status: '未着手',
+            remind_at,
+          },
+        };
+      }
+
+      // ============================================================
+      // 5. Deterministic Scheduler, Deadlines, Reverse Planner & Notifier
+      // ============================================================
+      function collectFixedBlocks(dateStr, includeLocked = true) {
+        const dow = weekdayMon0(dateStr);
+        const fixed = [];
+
+        state.timetable.filter(s => Number(s.day_of_week) === dow).forEach(s => {
+          fixed.push({
+            id: `tt-${s.id}`,
+            block_type: 'timetable',
+            title: `[${s.period}限] ${s.subject_name}`,
+            category: '大学授業',
+            subcategory: null,
+            start_time: s.start_time,
+            end_time: s.end_time,
+            start_min: hhmmToMin(s.start_time),
+            end_min: hhmmToMin(s.end_time),
+            pomodoros: 0,
+            is_locked: true,
+            notes: s.room ? `教室: ${s.room}` : (s.notes || ''),
+          });
+        });
+
+        state.schedules.filter(sc => (sc.start_at || '').slice(0, 10) <= dateStr && (sc.end_at || '').slice(0, 10) >= dateStr).forEach(sc => {
+          const sDate = sc.start_at.slice(0, 10);
+          const eDate = sc.end_at.slice(0, 10);
+          const sMin = sDate < dateStr ? 0 : hhmmToMin(sc.start_at.slice(11, 16));
+          let eMin = eDate > dateStr ? 1440 : hhmmToMin(sc.end_at.slice(11, 16));
+          if (eMin <= sMin) eMin = Math.min(1440, sMin + 30);
+          fixed.push({
+            id: `sc-${sc.id}`,
+            block_type: 'schedule',
+            title: sc.title,
+            category: sc.category,
+            subcategory: sc.subcategory || null,
+            start_time: minToHhmm(sMin),
+            end_time: minToHhmm(eMin),
+            start_min: sMin,
+            end_min: eMin,
+            ref_schedule_id: sc.id,
+            pomodoros: 0,
+            is_locked: true,
+            notes: sc.location || sc.notes || '',
+          });
+        });
+
+        if (includeLocked && Array.isArray(state.dayPlans[dateStr])) {
+          state.dayPlans[dateStr]
+            .filter(b => b.is_locked && (b.block_type === 'task_work' || b.block_type === 'break'))
+            .forEach(b => {
+              fixed.push({
+                ...b,
+                start_min: hhmmToMin(b.start_time),
+                end_min: hhmmToMin(b.end_time),
+              });
+            });
+        }
+
+        fixed.sort((a, b) => a.start_min - b.start_min || a.end_min - b.end_min);
+
+        const conflicts = [];
+        for (let i = 0; i < fixed.length; i++) {
+          for (let j = i + 1; j < fixed.length; j++) {
+            if (fixed[j].start_min < fixed[i].end_min) {
+              conflicts.push({
+                first: `${fixed[i].title} (${fixed[i].start_time}-${fixed[i].end_time})`,
+                second: `${fixed[j].title} (${fixed[j].start_time}-${fixed[j].end_time})`,
+                overlap_minutes: Math.min(fixed[i].end_min, fixed[j].end_min) - Math.max(fixed[i].start_min, fixed[j].start_min),
+              });
+            }
+          }
+        }
+        return { fixed, conflicts };
+      }
+
+      function computeFreeSlots(dateStr) {
+        const ws = hhmmToMin(state.settings.work_start || '07:00');
+        const we = hhmmToMin(state.settings.work_end || '24:00');
+        const buf = Number(state.settings.transition_buffer_minutes ?? 10);
+        const { fixed, conflicts } = collectFixedBlocks(dateStr, true);
+
+        const busy = fixed
+          .map(b => [Math.max(ws, b.start_min - buf), Math.min(we, b.end_min + buf)])
+          .filter(([s, e]) => e > s)
+          .sort((a, b) => a[0] - b[0]);
+
+        const merged = [];
+        for (const iv of busy) {
+          if (!merged.length || iv[0] > merged[merged.length - 1][1]) merged.push([...iv]);
+          else merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], iv[1]);
+        }
+
+        const free = [];
+        let cursor = ws;
+        for (const [bs, be] of merged) {
+          if (bs > cursor) free.push([cursor, bs]);
+          cursor = Math.max(cursor, be);
+        }
+        if (cursor < we) free.push([cursor, we]);
+        return { free, conflicts };
+      }
+
+      function buildDaySchedule(dateStr, save = true, maxPomos = 12) {
+        const pomo = Number(state.settings.pomodoro_minutes || 25);
+        const sBrk = Number(state.settings.short_break_minutes || 5);
+        const lBrk = Number(state.settings.long_break_minutes || 15);
+        const lInt = Number(state.settings.long_break_interval || 4);
+
+        const { fixed, conflicts } = collectFixedBlocks(dateStr, true);
+        const { free } = computeFreeSlots(dateStr);
+
+        const prioW = { '高': 300, '中': 150, '低': 50 };
+        const statW = { '進行中': 80, '未着手': 20, '保留': -200 };
+        const queue = [];
+
+        state.tasks.filter(t => t.status !== '完了' && t.status !== '保留').forEach(t => {
+          let urg = 0;
+          if (t.due_at) {
+            const diffDays = Math.floor((new Date(t.due_at.slice(0, 10)) - new Date(dateStr)) / 86400000);
+            if (diffDays < 0) urg = 1000 + Math.abs(diffDays) * 50;
+            else if (diffDays === 0) urg = 700;
+            else if (diffDays === 1) urg = 500;
+            else if (diffDays === 2) urg = 350;
+            else if (diffDays <= 5) urg = 200;
+            else urg = 80;
+          }
+          const baseScore = urg + (prioW[t.priority] || 100) + (statW[t.status] || 0);
+          const openSteps = (t.steps || []).filter(s => s.status !== '完了');
+          if (openSteps.length > 0) {
+            const dueSteps = openSteps.filter(s => s.target_date <= dateStr);
+            const chosen = dueSteps.length ? dueSteps : [openSteps[0]];
+            chosen.forEach(st => {
+              queue.push({
+                score: baseScore + (st.target_date <= dateStr ? 400 : 0),
+                title: `${t.title} — ${st.title}`,
+                category: t.category,
+                subcategory: t.subcategory,
+                ref_task_id: t.id,
+                ref_step_id: st.id,
+                rem: Math.max(1, Number(st.pomodoro_count || 1)),
+                due_at: t.due_at || '9999',
+                priority: t.priority,
+              });
+            });
+          } else {
+            queue.push({
+              score: baseScore,
+              title: t.title,
+              category: t.category,
+              subcategory: t.subcategory,
+              ref_task_id: t.id,
+              ref_step_id: null,
+              rem: Math.max(1, Number(t.pomodoro_count || 1)),
+              due_at: t.due_at || '9999',
+              priority: t.priority,
+            });
+          }
+        });
+
+        queue.sort((a, b) => b.score - a.score || a.due_at.localeCompare(b.due_at));
+
+        const lockedUsed = {};
+        fixed.filter(b => b.block_type === 'task_work' && b.ref_task_id).forEach(b => {
+          lockedUsed[b.ref_task_id] = (lockedUsed[b.ref_task_id] || 0) + Number(b.pomodoros || 1);
+        });
+        queue.forEach(q => {
+          if (lockedUsed[q.ref_task_id]) {
+            const deduct = Math.min(q.rem, lockedUsed[q.ref_task_id]);
+            q.rem -= deduct;
+            lockedUsed[q.ref_task_id] -= deduct;
+          }
+        });
+
+        const generated = [];
+        let totalPomos = fixed.filter(b => b.block_type === 'task_work').reduce((s, b) => s + Number(b.pomodoros || 0), 0);
+        let streak = 0;
+        let qi = 0;
+
+        for (const [slotStart, slotEnd] of free) {
+          let cursor = slotStart;
+          while (cursor + pomo <= slotEnd && totalPomos < maxPomos) {
+            while (qi < queue.length && queue[qi].rem <= 0) qi++;
+            if (qi >= queue.length) break;
+
+            const item = queue[qi];
+            generated.push({
+              id: uid('blk'),
+              block_type: 'task_work',
+              title: item.title,
+              category: item.category,
+              subcategory: item.subcategory || null,
+              start_time: minToHhmm(cursor),
+              end_time: minToHhmm(cursor + pomo),
+              start_min: cursor,
+              end_min: cursor + pomo,
+              ref_task_id: item.ref_task_id,
+              ref_step_id: item.ref_step_id,
+              pomodoros: 1,
+              is_locked: false,
+              notes: `優先度: ${item.priority} / 1ポモドーロ (${pomo}分)`,
+            });
+            item.rem -= 1;
+            totalPomos += 1;
+            streak += 1;
+            cursor += pomo;
+
+            const brk = streak % lInt === 0 ? lBrk : sBrk;
+            if (cursor + brk + pomo <= slotEnd && totalPomos < maxPomos) {
+              generated.push({
+                id: uid('brk'),
+                block_type: 'break',
+                title: brk === lBrk ? `長休憩 (${brk}分)` : `小休憩 (${brk}分)`,
+                category: '休憩',
+                subcategory: null,
+                start_time: minToHhmm(cursor),
+                end_time: minToHhmm(cursor + brk),
+                start_min: cursor,
+                end_min: cursor + brk,
+                pomodoros: 0,
+                is_locked: false,
+                notes: 'ポモドーロ自動休憩',
+              });
+            }
+            cursor += brk;
+          }
+        }
+
+        const blocks = [...fixed, ...generated]
+          .sort((a, b) => a.start_min - b.start_min || a.end_min - b.end_min)
+          .map(({ start_min, end_min, ...rest }) => rest);
+
+        if (save) {
+          state.dayPlans[dateStr] = blocks;
+          saveState(state);
+        }
+
+        return {
+          plan_date: dateStr,
+          blocks,
+          free_slots: free.map(([s, e]) => ({ start: minToHhmm(s), end: minToHhmm(e), minutes: e - s })),
+          total_free_minutes: free.reduce((acc, [s, e]) => acc + (e - s), 0),
+          total_pomodoros: totalPomos,
+          total_work_minutes: totalPomos * pomo,
+          conflicts,
+        };
+      }
+
+      function evaluateDeadlines() {
+        const now = nowJstParts();
+        const nowMs = new Date(now.iso).getTime();
+        const pomoUnit = Number(state.settings.pomodoro_minutes || 25) + Number(state.settings.short_break_minutes || 5);
+        const open = state.tasks.filter(t => t.status !== '完了');
+
+        const overdue = [], due_24h = [], due_48h = [], delay_risk = [], today_priority = [], all_open = [];
+        let cumReq = 0;
+
+        open
+          .slice()
+          .sort((a, b) => (a.due_at || '9999').localeCompare(b.due_at || '9999'))
+          .forEach(t => {
+            const remPomo = (t.steps && t.steps.length)
+              ? t.steps.filter(s => s.status !== '完了').reduce((a, s) => a + Number(s.pomodoro_count || 1), 0)
+              : Math.max(1, Number(t.pomodoro_count || 1));
+
+            const item = {
+              ...t,
+              remaining_pomodoros: remPomo,
+              countdown_label: '期限なし',
+              urgency: 'normal',
+              is_delay_risk: false,
+            };
+
+            if (t.due_at) {
+              const dueMs = new Date(t.due_at).getTime();
+              const diffH = Math.round(((dueMs - nowMs) / 3600000) * 10) / 10;
+              if (diffH < 0) {
+                item.countdown_label = `期限切れ (${Math.abs(diffH).toFixed(1)}時間超過)`;
+                item.urgency = 'overdue';
+                item.is_delay_risk = true;
+                overdue.push(item);
+                delay_risk.push(item);
+              } else {
+                if (diffH <= 24) {
+                  item.countdown_label = `あと ${diffH.toFixed(1)}時間`;
+                  item.urgency = 'critical';
+                  due_24h.push(item);
+                } else if (diffH <= 48) {
+                  item.countdown_label = `あと ${Math.floor(diffH / 24)}日${Math.floor(diffH % 24)}時間`;
+                  item.urgency = 'warning';
+                  due_48h.push(item);
+                } else {
+                  item.countdown_label = `あと ${Math.floor(diffH / 24)}日`;
+                }
+                cumReq += remPomo;
+                let avail = 0;
+                const dueDateStr = t.due_at.slice(0, 10);
+                let dStr = now.dateStr;
+                for (let step = 0; step < 30 && dStr <= dueDateStr; step++) {
+                  const { free } = computeFreeSlots(dStr);
+                  avail += free.reduce((acc, [s, e]) => acc + Math.floor((e - s) / pomoUnit), 0);
+                  dStr = addDaysStr(dStr, 1);
+                }
+                if (cumReq > avail) {
+                  item.is_delay_risk = true;
+                  delay_risk.push(item);
+                }
+              }
+            }
+
+            const hasStepToday = (t.steps || []).some(s => s.target_date <= now.dateStr && s.status !== '完了');
+            if (
+              item.urgency === 'overdue' ||
+              item.urgency === 'critical' ||
+              hasStepToday ||
+              (t.priority === '高' && item.urgency === 'warning') ||
+              t.status === '進行中'
+            ) {
+              today_priority.push(item);
+            }
+            all_open.push(item);
+          });
+
+        return { overdue, due_24h, due_48h, delay_risk, today_priority: today_priority.slice(0, 8), all_open };
+      }
+
+      function proposeReversePlan(task) {
+        const pomo = Number(state.settings.pomodoro_minutes || 25);
+        const totalPomos = Math.max(1, Number(task.pomodoro_count || 1));
+        const startStr = nowJstParts().dateStr;
+        let endStr = task.due_at ? task.due_at.slice(0, 10) : addDaysStr(startStr, Math.max(2, Math.min(6, totalPomos)));
+        if (endStr < startStr) endStr = startStr;
+
+        const days = [];
+        let cur = startStr;
+        while (cur <= endStr && days.length < 30) {
+          const { free } = computeFreeSlots(cur);
+          const freeMin = free.reduce((a, [s, e]) => a + (e - s), 0);
+          days.push({ date: cur, free_minutes: freeMin, cap: Math.max(1, Math.floor(freeMin / (pomo + 5))) });
+          cur = addDaysStr(cur, 1);
+        }
+
+        const templates = PHASE_TEMPLATES[task.category] || PHASE_TEMPLATES['家事バイト等その他'];
+        const count = Math.max(1, Math.min(totalPomos, Math.min(templates.length, Math.max(2, Math.min(4, totalPomos)))));
+        let titles = templates.slice(0, count);
+        if (count === 1) titles = [`${task.title}（一括実行・提出確認）`];
+        else if (count === 2) titles = [templates[0], templates[templates.length - 1]];
+        else if (count === 3 && templates.length === 4) titles = [templates[0], templates[2], templates[3]];
+
+        const baseP = Math.floor(totalPomos / count);
+        const remP = totalPomos % count;
+        const proposed = [];
+        for (let i = 0; i < count; i++) {
+          const pCnt = Math.max(1, baseP + (i < remP ? 1 : 0));
+          const dIdx = count === 1 || days.length === 1 ? days.length - 1 : Math.round((i * (days.length - 1)) / (count - 1));
+          proposed.push({
+            id: nextId(),
+            step_order: i + 1,
+            title: titles[i],
+            target_date: days[dIdx].date,
+            estimated_minutes: pCnt * pomo,
+            pomodoro_count: pCnt,
+            status: '未着手',
+          });
+        }
+        const totalCap = days.reduce((a, d) => a + d.cap, 0);
+        return { capacity_sufficient: totalCap >= totalPomos, proposed_steps: proposed };
+      }
+
+      function buildNotificationText(slot) {
+        const today = nowJstParts().dateStr;
+        const tomorrow = addDaysStr(today, 1);
+        const dl = evaluateDeadlines();
+        const fmtCat = (c, sc) => (sc ? `${c}/${sc}` : c);
+        const fmtDay = d => `${d.replace(/-/g, '/')} (${DAY_NAMES_JA[weekdayMon0(d)]})`;
+
+        if (slot === 'morning') {
+          const plan = buildDaySchedule(today, false);
+          const classes = plan.blocks.filter(b => b.block_type === 'timetable').map(b => `・${b.start_time}-${b.end_time} ${b.title}`);
+          const scheds = plan.blocks.filter(b => b.block_type === 'schedule').map(b => `・${b.start_time}-${b.end_time} [${fmtCat(b.category, b.subcategory)}] ${b.title}`);
+          const prios = dl.today_priority.slice(0, 5).map(t => `・[${t.priority}] ${t.title}（${fmtCat(t.category, t.subcategory)} / ${t.countdown_label}）`);
+          const tl = plan.blocks.filter(b => b.block_type !== 'break').slice(0, 14).map(b => `・${b.start_time}-${b.end_time} ${b.block_type === 'task_work' ? '🍅 ' : ''}${b.title}`);
+          return [
+            '☀️ おはようございます！今日の時間割・予定・タイムスケジュール案',
+            `対象日: ${fmtDay(today)} / Asia/Tokyo`,
+            '',
+            `【📚 今日の時間割】\n${classes.join('\n') || '授業なし'}`,
+            '',
+            `【📅 確定スケジュール】\n${scheds.join('\n') || '予定なし'}`,
+            '',
+            `【🔥 今日やるべき優先タスク】\n${prios.join('\n') || '緊急タスクなし'}`,
+            '',
+            `【🗓️ 自動編成タイムライン案（合計 ${plan.total_pomodoros}ポモ / ${plan.total_work_minutes}分）】\n${tl.join('\n') || '作業ブロックなし'}`,
+          ].join('\n');
+        }
+
+        if (slot === 'deadline') {
+          const urgent = [...dl.overdue, ...dl.due_24h, ...dl.due_48h].filter((v, i, a) => a.findIndex(x => x.id === v.id) === i);
+          const uLines = urgent.map(t => `・【${t.countdown_label}】${t.title}（${fmtCat(t.category, t.subcategory)} / 残${t.remaining_pomodoros}ポモ）${t.is_delay_risk ? ' ⚠️遅延リスク' : ''}`);
+          const tLines = dl.today_priority.slice(0, 5).map(t => `・[${t.priority}] ${t.title}（${t.status} / ${t.countdown_label}）`);
+          return [
+            '⏰ 17:00 期限チェック：やばい課題＆今日中に片付けたいタスク',
+            `対象日: ${fmtDay(today)} / Asia/Tokyo`,
+            '',
+            `【🚨 期限切れ・48時間以内のやばいタスク】\n${uLines.join('\n') || '現在なし（順調です！）'}`,
+            '',
+            `【🎯 今日中に終わらせたい優先タスク】\n${tLines.join('\n') || '特になし'}`,
+          ].join('\n');
+        }
+
+        const tmrPlan = buildDaySchedule(tomorrow, false);
+        const unfin = dl.today_priority.slice(0, 6).map(t => `・[${t.status}] ${t.title}（${fmtCat(t.category, t.subcategory)} / ${t.countdown_label}）`);
+        const tClasses = tmrPlan.blocks.filter(b => b.block_type === 'timetable').map(b => `・${b.start_time}-${b.end_time} ${b.title}`);
+        const tScheds = tmrPlan.blocks.filter(b => b.block_type === 'schedule').map(b => `・${b.start_time}-${b.end_time} [${fmtCat(b.category, b.subcategory)}] ${b.title}`);
+        const tDue = dl.all_open.filter(t => t.due_at && t.due_at.startsWith(tomorrow)).map(t => `・📌 ${t.title}（締切 ${t.due_at.slice(11, 16)}）`);
+        const tTl = tmrPlan.blocks.filter(b => b.block_type !== 'break').slice(0, 14).map(b => `・${b.start_time}-${b.end_time} ${b.block_type === 'task_work' ? '🍅 ' : ''}${b.title}`);
+        return [
+          '🌙 夜の振り返り＆明日の時間割・仮タイムスケジュール案',
+          `対象日: ${fmtDay(today)} / Asia/Tokyo`,
+          '',
+          `【📝 今日やり残した優先タスク】\n${unfin.join('\n') || 'すべて完了！お疲れさまでした'}`,
+          '',
+          `【📚 明日の時間割（${fmtDay(tomorrow)}）】\n${tClasses.join('\n') || '授業なし'}`,
+          '',
+          `【📅 明日の予定・締切】\n${[...tScheds, ...tDue].join('\n') || '予定・締切なし'}`,
+          '',
+          `【🗓️ 明日の仮タイムスケジュール案（${tmrPlan.total_pomodoros}ポモ）】\n${tTl.join('\n') || '作業ブロックなし'}`,
+        ].join('\n');
+      }
+
+      // ============================================================
+      // 6. Client-Side Offline .ics Generator & Parser
+      // ============================================================
+      function isoToIcsLocal(iso) {
+        return `${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}T${iso.slice(11, 13)}${iso.slice(14, 16)}00`;
+      }
+
+      function exportIcsString() {
+        const lines = [
+          'BEGIN:VCALENDAR',
+          'VERSION:2.0',
+          'PRODID:-//Personal Planner Hub Offline//JP',
+          'X-WR-CALNAME:Planner Hub 予定＆締切',
+          'X-WR-TIMEZONE:Asia/Tokyo',
+        ];
+        const stamp = nowJstParts().iso.replace(/[-:]/g, '').slice(0, 15) + 'Z';
+        state.schedules.forEach(sc => {
+          const catLbl = sc.subcategory ? `${sc.category}/${sc.subcategory}` : sc.category;
+          lines.push(
+            'BEGIN:VEVENT',
+            `UID:${sc.external_uid || `sched-${sc.id}@planner-offline`}`,
+            `DTSTAMP:${stamp}`,
+            `DTSTART;TZID=Asia/Tokyo:${isoToIcsLocal(sc.start_at)}`,
+            `DTEND;TZID=Asia/Tokyo:${isoToIcsLocal(sc.end_at)}`,
+            `SUMMARY:[${catLbl}] ${sc.title}`,
+            ...(sc.location ? [`LOCATION:${sc.location}`] : []),
+            ...(sc.notes ? [`DESCRIPTION:${sc.notes.replace(/\n/g, '\\n')}`] : []),
+            'BEGIN:VALARM',
+            'ACTION:DISPLAY',
+            `DESCRIPTION:リマインド: ${sc.title}`,
+            'TRIGGER:-PT60M',
+            'END:VALARM',
+            'END:VEVENT'
+          );
+        });
+        state.tasks.filter(t => t.status !== '完了' && t.due_at).forEach(t => {
+          const catLbl = t.subcategory ? `${t.category}/${t.subcategory}` : t.category;
+          const startIso = shiftIsoMinutes(t.due_at, -30) || t.due_at;
+          lines.push(
+            'BEGIN:VEVENT',
+            `UID:task-${t.id}@planner-offline`,
+            `DTSTAMP:${stamp}`,
+            `DTSTART;TZID=Asia/Tokyo:${isoToIcsLocal(startIso)}`,
+            `DTEND;TZID=Asia/Tokyo:${isoToIcsLocal(t.due_at)}`,
+            `SUMMARY:【締切】${t.title} (${catLbl})`,
+            `DESCRIPTION:優先度:${t.priority} / ${t.pomodoro_count}ポモドーロ`,
+            'BEGIN:VALARM',
+            'ACTION:DISPLAY',
+            `DESCRIPTION:締切リマインド: ${t.title}`,
+            'TRIGGER:-P1D',
+            'END:VALARM',
+            'END:VEVENT'
+          );
+        });
+        lines.push('END:VCALENDAR');
+        return lines.join('\r\n');
+      }
+
+      function importIcsString(rawText) {
+        createAutoBackup('ics_import');
+        const unfolded = rawText.replace(/\r?\n[ \t]/g, '');
+        const blocks = unfolded.split('BEGIN:VEVENT').slice(1);
+        let imported = 0;
+
+        const parseIcsDt = val => {
+          const clean = val.trim();
+          const m = clean.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?/);
+          if (!m) return null;
+          if (m[7] === 'Z') {
+            const utcMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+            const jst = new Date(utcMs + 9 * 3600000);
+            return `${jst.getUTCFullYear()}-${String(jst.getUTCMonth() + 1).padStart(2, '0')}-${String(jst.getUTCDate()).padStart(2, '0')}T${String(jst.getUTCHours()).padStart(2, '0')}:${String(jst.getUTCMinutes()).padStart(2, '0')}+09:00`;
+          }
+          const hh = m[4] || '09';
+          const mm = m[5] || '00';
+          return `${m[1]}-${m[2]}-${m[3]}T${hh}:${mm}+09:00`;
+        };
+
+        blocks.forEach(blk => {
+          const body = blk.split('END:VEVENT')[0];
+          const getField = name => {
+            const rx = new RegExp(`^${name}(?:;[^:]*)?:(.*)$`, 'm');
+            const m = body.match(rx);
+            return m ? m[1].trim() : '';
+          };
+          const summary = getField('SUMMARY');
+          const dtStartRaw = getField('DTSTART');
+          const dtEndRaw = getField('DTEND');
+          if (!summary || !dtStartRaw) return;
+          const startIso = parseIcsDt(dtStartRaw);
+          if (!startIso) return;
+          const endIso = (dtEndRaw && parseIcsDt(dtEndRaw)) || shiftIsoMinutes(startIso, 60);
+          const extUid = getField('UID') || uid('ics');
+          const sub = detectCircleSub(summary);
+          let cat = 'その他', subcat = null;
+          if (sub || summary.includes('サークル') || summary.includes('MTG')) { cat = 'サークル'; subcat = sub || 'その他'; }
+          else if (summary.includes('授業') || summary.includes('講義')) cat = '大学授業';
+          else if (summary.includes('バイト') || summary.includes('シフト')) cat = 'バイト';
+          else if (summary.includes('締切')) cat = '締め切り';
+
+          const existingIdx = state.schedules.findIndex(s => s.external_uid === extUid);
+          const rec = {
+            id: existingIdx >= 0 ? state.schedules[existingIdx].id : nextId(),
+            title: summary,
+            category: cat,
+            subcategory: subcat,
+            start_at: startIso,
+            end_at: endIso,
+            location: getField('LOCATION'),
+            notes: getField('DESCRIPTION').replace(/\\n/g, '\n'),
+            source: 'ics_import',
+            external_uid: extUid,
+          };
+          if (existingIdx >= 0) state.schedules[existingIdx] = rec;
+          else state.schedules.push(rec);
+          imported++;
+        });
+        saveState(state);
+        return imported;
+      }
+
+      function downloadBlob(filename, content, mime) {
+        const blob = new Blob([content], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }
+
+      // ============================================================
+      // 7. UI State & Rendering
+      // ============================================================
+      const ui = {
+        tab: 'today',
+        selectedDate: nowJstParts().dateStr,
+        memoText: '',
+        parsedMemo: null,
+        draftMemo: null,
+        clarifyDate: '',
+        clarifyTime: '',
+        clarifyEnd: '',
+        editingBlockId: null,
+        filterCat: '',
+        filterSub: '',
+        filterStatus: '',
+        selectedTaskId: state.tasks[0]?.id || null,
+        showAddTask: false,
+        reverseProposal: null,
+        editingCell: null,
+        showAddSched: false,
+        notifySlot: 'morning',
+      };
+
+      let toastTimer = null;
+      function showToast(msg) {
+        const el = document.getElementById('toast');
+        el.textContent = msg;
+        el.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.classList.remove('show'), 3600);
+      }
+
+      function updateMetaBar() {
+        const now = nowJstParts();
+        const online = navigator.onLine;
+        const ns = document.getElementById('net-status');
+        ns.innerHTML = online
+          ? '<span class="status-dot dot-ok"></span>サーバーレス稼働中（オフライン対応）'
+          : '<span class="status-dot dot-off"></span>オフライン稼働中（ローカル保存）';
+        document.getElementById('sidebar-clock').textContent = `${now.dateStr} ${now.timeStr} JST`;
+        document.getElementById('sidebar-window').textContent = `作業枠 ${state.settings.work_start}–${state.settings.work_end}`;
+      }
+
+      function render() {
+        updateMetaBar();
+        document.querySelectorAll('#main-nav .nav-btn').forEach(b => {
+          b.classList.toggle('active', b.dataset.tab === ui.tab);
+        });
+        const root = document.getElementById('app-root');
+        if (ui.tab === 'today') root.innerHTML = renderToday();
+        else if (ui.tab === 'tasks') root.innerHTML = renderTasks();
+        else if (ui.tab === 'timetable') root.innerHTML = renderTimetable();
+        else root.innerHTML = renderSettings();
+        bindEvents();
+      }
+
+      function renderToday() {
+        const dStr = ui.selectedDate;
+        if (!state.dayPlans[dStr]) buildDaySchedule(dStr, true);
+        const blocks = state.dayPlans[dStr] || [];
+        const { free, conflicts } = computeFreeSlots(dStr);
+        const freeMin = free.reduce((a, [s, e]) => a + (e - s), 0);
+        const totalPomos = blocks.filter(b => b.block_type === 'task_work').reduce((a, b) => a + Number(b.pomodoros || 0), 0);
+        const dl = evaluateDeadlines();
+        const urgent = [...dl.overdue, ...dl.due_24h, ...dl.due_48h].filter((v, i, a) => a.findIndex(x => x.id === v.id) === i);
+        const openCount = state.tasks.filter(t => t.status !== '完了').length;
+        const doneCount = state.tasks.length - openCount;
+
+        let intakePreviewHtml = '';
+        if (ui.parsedMemo && ui.draftMemo) {
+          const dm = ui.draftMemo;
+          const cats = dm.kind === 'タスク' ? TASK_CATEGORIES : SCHEDULE_CATEGORIES;
+          const isCircle = dm.category === 'サークル仕事' || dm.category === 'サークル';
+          intakePreviewHtml = `
+            <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border, #e4e1d8);">
+              ${ui.parsedMemo.needs_clarification ? `
+                <div class="clarify-box">
+                  <div style="font-weight:700; margin-bottom:6px;">⚠️ 日時が曖昧なため自動確定を保留しています。候補を選ぶか日時を指定してください：</div>
+                  ${ui.parsedMemo.clarifications.map(c => `
+                    <div style="margin-top:6px;">
+                      <div style="font-size:12px; margin-bottom:4px;">${esc(c.question)}</div>
+                      <div class="chips">
+                        ${c.suggestions.map(sug => `
+                          <button type="button" class="chip ${(c.field === 'date' ? ui.clarifyDate : ui.clarifyTime) === sug ? 'active' : ''}" data-clarify-field="${c.field}" data-clarify-val="${esc(sug)}">${esc(sug)}</button>
+                        `).join('')}
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
+
+              <div class="form-grid" style="margin-top:12px;">
+                <div><label class="lbl">タイトル</label><input class="input" id="dm-title" value="${esc(dm.title)}" /></div>
+                <div>
+                  <label class="lbl">種別</label>
+                  <select class="select" id="dm-kind">
+                    <option value="タスク" ${dm.kind === 'タスク' ? 'selected' : ''}>タスク</option>
+                    <option value="スケジュール" ${dm.kind === 'スケジュール' ? 'selected' : ''}>スケジュール</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="lbl">カテゴリ（厳密定義）</label>
+                  <select class="select" id="dm-cat">
+                    ${cats.map(c => `<option value="${esc(c)}" ${dm.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+                  </select>
+                </div>
+                ${isCircle ? `
+                  <div>
+                    <label class="lbl">サークル サブカテゴリ</label>
+                    <select class="select" id="dm-sub">
+                      ${CIRCLE_SUBCATEGORIES.map(sc => `<option value="${esc(sc)}" ${(dm.subcategory || 'その他') === sc ? 'selected' : ''}>${esc(sc)}</option>`).join('')}
+                    </select>
+                  </div>
+                ` : ''}
+                <div><label class="lbl">${dm.kind === 'タスク' ? '締切日 (JST)' : '開催日 (JST)'}</label><input type="date" class="input" id="dm-date" value="${esc(ui.clarifyDate)}" /></div>
+                <div><label class="lbl">${dm.kind === 'タスク' ? '締切時刻' : '開始時刻'}</label><input type="time" class="input" id="dm-time" value="${esc(ui.clarifyTime)}" /></div>
+                ${dm.kind === 'スケジュール'
+                  ? `<div><label class="lbl">終了時刻</label><input type="time" class="input" id="dm-end" value="${esc(ui.clarifyEnd)}" /></div>`
+                  : `
+                    <div><label class="lbl">推定所要時間（分 / 25分刻み）</label><input type="number" min="25" step="25" class="input" id="dm-min" value="${dm.estimated_minutes}" /></div>
+                    <div>
+                      <label class="lbl">優先度</label>
+                      <select class="select" id="dm-prio">
+                        ${PRIORITIES.map(p => `<option value="${p}" ${dm.priority === p ? 'selected' : ''}>${p}</option>`).join('')}
+                      </select>
+                    </div>
+                  `
+                }
+              </div>
+              <div class="row between" style="margin-top:12px;">
+                <div class="muted">
+                  ポモドーロ換算: <strong>${minsToPomos(dm.estimated_minutes, state.settings.pomodoro_minutes)} 枠</strong>
+                  ${ui.parsedMemo.notes_from_parser.length ? ` ・ ${esc(ui.parsedMemo.notes_from_parser.join(' / '))}` : ''}
+                </div>
+                <div class="row">
+                  <button type="button" class="btn btn-sm" id="dm-cancel">キャンセル</button>
+                  <button type="button" class="btn btn-sm btn-primary" id="dm-commit">この内容で登録</button>
+                </div>
+              </div>
+            </div>
+          `;
+        }
+
+        return `
+          <header class="page-head">
+            <div>
+              <h1>今日のダッシュボード</h1>
+              <p>サーバー不要・完全オフライン対応（作業枠 ${esc(state.settings.work_start)}–${esc(state.settings.work_end)} / 1限 08:40–10:10 〜 5限 16:40–18:10）</p>
+            </div>
+            <div class="row">
+              <input type="date" class="input" id="dash-date" style="width:auto;" value="${esc(dStr)}" />
+              <button class="btn btn-primary" id="btn-rebuild-day">🔄 タイムスケジュール自動編成</button>
+            </div>
+          </header>
+
+          <section class="intake-box">
+            <form class="intake-row" id="memo-form">
+              <input class="input" id="memo-input" placeholder="雑な1行メモを入力（例：金曜までに音響のレポート提出 / 来週火曜18時〜TRPミーティング）" value="${esc(ui.memoText)}" />
+              <button type="submit" class="btn btn-primary">✨ 7項目を自動抽出</button>
+            </form>
+            <div class="row" style="margin-top:8px;">
+              <span class="muted">お試し入力:</span>
+              <button type="button" class="chip" data-sample-memo="金曜までに音響のレポート提出">金曜までに音響のレポート提出</button>
+              <button type="button" class="chip" data-sample-memo="来週火曜18時〜TRPミーティング">来週火曜18時〜TRPミーティング</button>
+              <button type="button" class="chip" data-sample-memo="来週中くらいに3研の機材整理">来週中くらいに3研の機材整理（曖昧ガード確認）</button>
+            </div>
+            ${intakePreviewHtml}
+          </section>
+
+          <section class="kpi-grid">
+            <div class="kpi">
+              <div class="kpi-lbl">今日の割当ポモドーロ</div>
+              <div class="kpi-val mono">${totalPomos} 枠</div>
+              <div class="kpi-sub">合計 ${totalPomos * state.settings.pomodoro_minutes} 分（${state.settings.pomodoro_minutes}分/枠）</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-lbl">期限やばい（48h内/超過）</div>
+              <div class="kpi-val mono" style="color:${urgent.length ? 'var(--error, #c81e1e)' : 'var(--success, #15803d)'}">${urgent.length} 件</div>
+              <div class="kpi-sub">遅延リスク: ${dl.delay_risk.length} 件</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-lbl">算出された空き時間</div>
+              <div class="kpi-val mono">${Math.round((freeMin / 60) * 10) / 10} h</div>
+              <div class="kpi-sub">作業枠 ${esc(state.settings.work_start)}–${esc(state.settings.work_end)}</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-lbl">未完了タスク</div>
+              <div class="kpi-val mono">${openCount} 件</div>
+              <div class="kpi-sub">完了済 ${doneCount} 件</div>
+            </div>
+          </section>
+
+          <div class="two-col">
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">🗓️ 1日のタイムライン（${esc(dStr)} ${DAY_NAMES_JA[weekdayMon0(dStr)]}）</h2>
+                <span class="badge b-info">${blocks.length} ブロック</span>
+              </div>
+              ${conflicts.length ? `
+                <div class="clarify-box" style="margin:0 0 12px;">
+                  <strong>⚠️ 予定の重複を検知：</strong>
+                  ${conflicts.map(c => `<div style="font-size:12px;">・${esc(c.first)} ⇄ ${esc(c.second)}（${c.overlap_minutes}分重複）</div>`).join('')}
+                </div>
+              ` : ''}
+              <div class="stack-sm">
+                ${blocks.map(b => `
+                  <div class="tl-item t-${b.block_type}">
+                    <div class="tl-time mono">${esc(b.start_time)} – ${esc(b.end_time)}</div>
+                    <div>
+                      <div style="font-weight:${b.block_type === 'break' ? '500' : '600'}">${esc(b.title)}</div>
+                      <div class="row" style="margin-top:3px;">
+                        ${b.category && b.block_type !== 'break' ? `<span class="badge">${esc(b.category)}${b.subcategory ? ' / ' + esc(b.subcategory) : ''}</span>` : ''}
+                        ${b.pomodoros > 0 ? `<span class="badge b-teal">🍅 ${b.pomodoros}ポモ</span>` : ''}
+                        ${b.notes ? `<span class="muted">${esc(b.notes)}</span>` : ''}
+                      </div>
+                      ${ui.editingBlockId === b.id ? `
+                        <div class="row" style="margin-top:8px;">
+                          <input type="time" class="input" id="eb-start" style="width:110px; padding:4px 7px;" value="${esc(b.start_time)}" />
+                          <span>–</span>
+                          <input type="time" class="input" id="eb-end" style="width:110px; padding:4px 7px;" value="${esc(b.end_time === '24:00' ? '23:59' : b.end_time)}" />
+                          <button class="btn btn-sm btn-primary" data-save-blk="${esc(b.id)}">保存・固定</button>
+                          <button class="btn btn-sm" id="eb-close">閉じる</button>
+                        </div>
+                      ` : ''}
+                    </div>
+                    <div class="row">
+                      ${b.block_type === 'task_work' ? `
+                        <button class="btn-icon" title="時刻調整" data-edit-blk="${esc(b.id)}">🕒</button>
+                        <button class="btn-icon" title="${b.is_locked ? '固定解除' : '再編成時に固定'}" data-lock-blk="${esc(b.id)}">${b.is_locked ? '🔒' : '🔓'}</button>
+                        <button class="btn-icon" title="削除" data-del-blk="${esc(b.id)}">🗑️</button>
+                      ` : ''}
+                    </div>
+                  </div>
+                `).join('') || '<div class="muted" style="padding:14px 4px;">まだ授業・予定・タスクがありません。上の雑メモ入力欄や「時間割＆週間予定」から登録してください（動作を試したい場合は「通知・バックアップ設定」→「🧪 サンプルデータを読み込む」からいつでも読込できます）。</div>'}
+              </div>
+            </section>
+
+            <div class="stack">
+              <section class="panel">
+                <div class="panel-head">
+                  <h2 class="panel-title">🚨 期限やばいアラート</h2>
+                  <span class="badge ${urgent.length ? 'b-danger' : 'b-ok'}">${urgent.length} 件</span>
+                </div>
+                ${urgent.length === 0 ? '<div class="muted">48時間以内の緊急締切や期限切れはありません。</div>' : `
+                  <div class="stack-sm">
+                    ${urgent.map(t => `
+                      <div class="task-card" data-jump-task="${t.id}">
+                        <div class="row between">
+                          <strong>${esc(t.title)}</strong>
+                          <span class="badge ${t.urgency === 'overdue' || t.urgency === 'critical' ? 'b-danger' : 'b-warn'}">${esc(t.countdown_label)}</span>
+                        </div>
+                        <div class="row">
+                          <span class="badge">${esc(t.category)}${t.subcategory ? ' / ' + esc(t.subcategory) : ''}</span>
+                          <span class="badge b-teal">残 ${t.remaining_pomodoros}ポモ</span>
+                          ${t.is_delay_risk ? '<span class="badge b-danger">遅延リスク</span>' : ''}
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                `}
+              </section>
+
+              <section class="panel">
+                <div class="panel-head">
+                  <h2 class="panel-title">🎯 今日中に進めたい優先タスク</h2>
+                </div>
+                <div class="stack-sm">
+                  ${dl.today_priority.map(t => `
+                    <div class="task-card" data-jump-task="${t.id}">
+                      <div class="row between">
+                        <span style="font-weight:600;">${esc(t.title)}</span>
+                        <span class="badge">${esc(t.status)}</span>
+                      </div>
+                      <div class="muted">${esc(t.category)}${t.subcategory ? ` (${esc(t.subcategory)})` : ''} ・ 優先度 ${esc(t.priority)} ・ ${esc(t.countdown_label)}</div>
+                    </div>
+                  `).join('') || '<div class="muted">優先タスクはありません</div>'}
+                </div>
+              </section>
+            </div>
+          </div>
+        `;
+      }
+
+      function renderTasks() {
+        const filtered = state.tasks.filter(t => {
+          if (ui.filterCat && t.category !== ui.filterCat) return false;
+          if (ui.filterCat === 'サークル仕事' && ui.filterSub && t.subcategory !== ui.filterSub) return false;
+          if (ui.filterStatus && t.status !== ui.filterStatus) return false;
+          return true;
+        });
+
+        if (filtered.length && !filtered.some(t => t.id === ui.selectedTaskId)) {
+          ui.selectedTaskId = filtered[0].id;
+        }
+        const selected = filtered.find(t => t.id === ui.selectedTaskId) || null;
+        const nowMs = new Date(nowJstParts().iso).getTime();
+        const fmtCd = due => {
+          if (!due) return '期限なし';
+          const h = Math.round(((new Date(due).getTime() - nowMs) / 3600000) * 10) / 10;
+          if (h < 0) return `期限切れ (${Math.abs(h)}h超過)`;
+          if (h <= 24) return `あと ${h}時間`;
+          return `あと ${Math.floor(h / 24)}日`;
+        };
+
+        return `
+          <header class="page-head">
+            <div>
+              <h1>タスク＆逆算計画ボード</h1>
+              <p>厳密5カテゴリ・サークルサブカテゴリ別管理と、締切日から逆算したマイルストーン分解</p>
+            </div>
+            <button class="btn btn-primary" id="btn-toggle-add-task">＋ 新規タスク追加</button>
+          </header>
+
+          ${ui.showAddTask ? `
+            <form class="panel" id="add-task-form" style="margin-bottom:16px;">
+              <div class="panel-head"><h2 class="panel-title">タスクを手動登録</h2></div>
+              <div class="form-grid">
+                <div><label class="lbl">タイトル</label><input class="input" id="nt-title" required /></div>
+                <div>
+                  <label class="lbl">カテゴリ（5種）</label>
+                  <select class="select" id="nt-cat">
+                    ${TASK_CATEGORIES.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
+                  </select>
+                </div>
+                <div id="nt-sub-wrap" class="hidden">
+                  <label class="lbl">サークル サブカテゴリ</label>
+                  <select class="select" id="nt-sub">
+                    ${CIRCLE_SUBCATEGORIES.map(sc => `<option value="${esc(sc)}">${esc(sc)}</option>`).join('')}
+                  </select>
+                </div>
+                <div><label class="lbl">締切日時 (JST)</label><input type="datetime-local" class="input" id="nt-due" /></div>
+                <div><label class="lbl">推定所要時間（分 / 25分刻み）</label><input type="number" min="25" step="25" value="50" class="input" id="nt-min" /></div>
+                <div>
+                  <label class="lbl">優先度</label>
+                  <select class="select" id="nt-prio">
+                    ${PRIORITIES.map(p => `<option value="${p}" ${p === '中' ? 'selected' : ''}>${p}</option>`).join('')}
+                  </select>
+                </div>
+              </div>
+              <div style="margin-top:10px;"><label class="lbl">メモ</label><input class="input" id="nt-notes" /></div>
+              <div class="row" style="margin-top:12px; justify-content:flex-end;">
+                <button type="button" class="btn btn-sm" id="nt-cancel">キャンセル</button>
+                <button type="submit" class="btn btn-sm btn-primary">タスクを保存</button>
+              </div>
+            </form>
+          ` : ''}
+
+          <section class="panel" style="margin-bottom:16px;">
+            <div class="stack-sm">
+              <div class="row">
+                <span class="muted" style="width:74px; font-weight:600;">カテゴリ</span>
+                <div class="chips">
+                  <button class="chip ${ui.filterCat === '' ? 'active' : ''}" data-fcat="">すべて</button>
+                  ${TASK_CATEGORIES.map(c => `<button class="chip ${ui.filterCat === c ? 'active' : ''}" data-fcat="${esc(c)}">${esc(c)}</button>`).join('')}
+                </div>
+              </div>
+              ${ui.filterCat === 'サークル仕事' ? `
+                <div class="row">
+                  <span class="muted" style="width:74px; font-weight:600;">サブカテゴリ</span>
+                  <div class="chips">
+                    <button class="chip ${ui.filterSub === '' ? 'active' : ''}" data-fsub="">全サークル</button>
+                    ${CIRCLE_SUBCATEGORIES.map(sc => `<button class="chip ${ui.filterSub === sc ? 'active' : ''}" data-fsub="${esc(sc)}">${esc(sc)}</button>`).join('')}
+                  </div>
+                </div>
+              ` : ''}
+              <div class="row">
+                <span class="muted" style="width:74px; font-weight:600;">ステータス</span>
+                <div class="chips">
+                  <button class="chip ${ui.filterStatus === '' ? 'active' : ''}" data-fst="">すべて</button>
+                  ${TASK_STATUSES.map(st => `<button class="chip ${ui.filterStatus === st ? 'active' : ''}" data-fst="${esc(st)}">${esc(st)}</button>`).join('')}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <div class="two-col">
+            <section class="panel">
+              <div class="panel-head"><h2 class="panel-title">タスク一覧（${filtered.length} 件）</h2></div>
+              <div class="stack-sm">
+                ${filtered.map(t => {
+                  const steps = t.steps || [];
+                  const doneS = steps.filter(s => s.status === '完了').length;
+                  const pct = steps.length ? Math.round((doneS / steps.length) * 100) : (t.status === '完了' ? 100 : 0);
+                  return `
+                    <div class="task-card ${selected && selected.id === t.id ? 'selected' : ''}" data-select-task="${t.id}">
+                      <div class="row between">
+                        <strong>${esc(t.title)}</strong>
+                        <div class="row">
+                          <select class="select" style="width:auto; padding:3px 7px; font-size:12px;" data-task-status="${t.id}">
+                            ${TASK_STATUSES.map(st => `<option value="${st}" ${t.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+                          </select>
+                          <button class="btn-icon" data-del-task="${t.id}" title="削除">🗑️</button>
+                        </div>
+                      </div>
+                      <div class="row">
+                        <span class="badge">${esc(t.category)}${t.subcategory ? ' / ' + esc(t.subcategory) : ''}</span>
+                        <span class="badge ${t.priority === '高' ? 'b-danger' : 'b-info'}">優先度 ${esc(t.priority)}</span>
+                        <span class="badge b-teal">🍅 ${t.pomodoro_count}ポモ (${t.estimated_minutes}分)</span>
+                        <span class="badge b-warn">${esc(fmtCd(t.due_at))}</span>
+                      </div>
+                      ${steps.length ? `
+                        <div>
+                          <div class="row between muted" style="margin-bottom:3px;"><span>逆算進捗</span><span class="mono">${doneS}/${steps.length} (${pct}%)</span></div>
+                          <div class="prog-track"><div class="prog-fill" style="width:${pct}%"></div></div>
+                        </div>
+                      ` : ''}
+                    </div>
+                  `;
+                }).join('') || '<div class="muted">条件に一致するタスクはありません。</div>'}
+              </div>
+            </section>
+
+            <section class="panel">
+              ${selected ? `
+                <div class="stack">
+                  <div class="panel-head" style="margin-bottom:0;">
+                    <div>
+                      <h2 class="panel-title">🔀 締切逆算計画</h2>
+                      <div style="font-weight:600; margin-top:3px;">${esc(selected.title)}</div>
+                    </div>
+                    <button class="btn btn-sm btn-primary" id="btn-propose-rev">逆算計画を自動提案</button>
+                  </div>
+                  <div class="muted">
+                    締切: ${selected.due_at ? esc(selected.due_at.replace('T', ' ').slice(0, 16)) : '未設定'} ・ 見積: ${selected.pomodoro_count}ポモ (${selected.estimated_minutes}分)
+                  </div>
+                  ${selected.notes ? `<div class="muted" style="background:var(--background,#f6f5f1); padding:9px; border-radius:8px;">${esc(selected.notes)}</div>` : ''}
+
+                  ${ui.reverseProposal && ui.reverseProposal.taskId === selected.id ? `
+                    <div style="border:1px solid var(--primary, #2155cd); background:color-mix(in srgb, var(--primary, #2155cd) 6%, var(--card, #fff)); padding:12px; border-radius:10px;">
+                      <div class="row between" style="margin-bottom:8px;">
+                        <strong style="font-size:13px;">逆算ステップ提案（編集可能）</strong>
+                        <span class="badge ${ui.reverseProposal.capacity_sufficient ? 'b-ok' : 'b-danger'}">${ui.reverseProposal.capacity_sufficient ? '空き時間OK' : '時間不足注意'}</span>
+                      </div>
+                      <div class="stack-sm">
+                        ${ui.reverseProposal.steps.map((st, idx) => `
+                          <div style="background:var(--card,#fff); padding:8px; border-radius:8px; border:1px solid var(--border,#e4e1d8);">
+                            <input class="input" style="margin-bottom:6px; padding:5px 8px;" data-rp-title="${idx}" value="${esc(st.title)}" />
+                            <div class="row">
+                              <input type="date" class="input" style="width:148px; padding:4px 7px;" data-rp-date="${idx}" value="${esc(st.target_date)}" />
+                              <input type="number" min="25" step="25" class="input" style="width:82px; padding:4px 7px;" data-rp-min="${idx}" value="${st.estimated_minutes}" />
+                              <span class="muted">分</span>
+                            </div>
+                          </div>
+                        `).join('')}
+                      </div>
+                      <div class="row" style="margin-top:10px; justify-content:flex-end;">
+                        <button class="btn btn-sm" id="btn-cancel-rev">閉じる</button>
+                        <button class="btn btn-sm btn-primary" id="btn-commit-rev">この逆算計画を登録</button>
+                      </div>
+                    </div>
+                  ` : ''}
+
+                  <div>
+                    <div class="lbl" style="margin-bottom:8px;">登録済みマイルストーン（${(selected.steps || []).length} 件）</div>
+                    <div class="stack-sm">
+                      ${(selected.steps || []).map(st => `
+                        <div class="row between" style="padding:8px 10px; border-radius:8px; border:1px solid var(--border,#e4e1d8); background:${st.status === '完了' ? 'var(--background,#f6f5f1)' : 'var(--card,#fff)'};">
+                          <div class="row" style="flex:1; min-width:0;">
+                            <button class="btn-icon" data-toggle-step="${st.id}" title="完了切替">${st.status === '完了' ? '✅' : '⬜'}</button>
+                            <div style="min-width:0;">
+                              <div style="font-weight:600; text-decoration:${st.status === '完了' ? 'line-through' : 'none'};">${st.step_order}. ${esc(st.title)}</div>
+                              <div class="mono muted">実施日: ${esc(st.target_date)} ・ ${st.pomodoro_count}ポモ (${st.estimated_minutes}分)</div>
+                            </div>
+                          </div>
+                          <span class="badge ${st.status === '完了' ? 'b-ok' : ''}">${esc(st.status)}</span>
+                        </div>
+                      `).join('') || '<div class="muted">まだステップがありません。「逆算計画を自動提案」から作成できます。</div>'}
+                    </div>
+                  </div>
+                </div>
+              ` : '<div class="muted">左の一覧からタスクを選択してください。</div>'}
+            </section>
+          </div>
+        `;
+      }
+
+      function renderTimetable() {
+        const today = nowJstParts().dateStr;
+        const todayDow = weekdayMon0(today);
+        const monday = addDaysStr(today, -todayDow);
+        const weekDates = Array.from({ length: 7 }, (_, i) => addDaysStr(monday, i));
+
+        return `
+          <div class="stack">
+            <header class="page-head" style="margin-bottom:0;">
+              <div>
+                <h1>時間割＆週間カレンダー</h1>
+                <p>大学時限（1限 08:40–10:10 〜 5限 16:40–18:10）と週間スケジュール・締切・オフライン .ics 同期</p>
+              </div>
+              <div class="row">
+                <button class="btn" id="btn-ics-import">📥 .ics 取込</button>
+                <button class="btn" id="btn-ics-export">📤 .ics 書き出し (iPhone用)</button>
+                <button class="btn btn-primary" id="btn-toggle-add-sched">＋ 予定を追加</button>
+              </div>
+            </header>
+
+            ${ui.showAddSched ? `
+              <form class="panel" id="add-sched-form">
+                <div class="panel-head"><h2 class="panel-title">スケジュール追加（厳密7カテゴリ）</h2></div>
+                <div class="form-grid">
+                  <div><label class="lbl">タイトル</label><input class="input" id="ns-title" required /></div>
+                  <div>
+                    <label class="lbl">カテゴリ</label>
+                    <select class="select" id="ns-cat">
+                      ${SCHEDULE_CATEGORIES.map(c => `<option value="${esc(c)}" ${c === 'サークル' ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div id="ns-sub-wrap">
+                    <label class="lbl">サブカテゴリ</label>
+                    <select class="select" id="ns-sub">
+                      ${CIRCLE_SUBCATEGORIES.map(sc => `<option value="${esc(sc)}">${esc(sc)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div><label class="lbl">日付</label><input type="date" class="input" id="ns-date" value="${esc(today)}" /></div>
+                  <div><label class="lbl">開始時刻</label><input type="time" class="input" id="ns-start" value="18:30" /></div>
+                  <div><label class="lbl">終了時刻</label><input type="time" class="input" id="ns-end" value="20:00" /></div>
+                  <div><label class="lbl">場所</label><input class="input" id="ns-loc" /></div>
+                </div>
+                <div class="row" style="margin-top:12px; justify-content:flex-end;">
+                  <button type="button" class="btn btn-sm" id="ns-cancel">キャンセル</button>
+                  <button type="submit" class="btn btn-sm btn-primary">予定を登録</button>
+                </div>
+              </form>
+            ` : ''}
+
+            <section class="panel">
+              <div class="panel-head"><h2 class="panel-title">🎓 大学時間割マトリクス（セルをクリックして編集）</h2></div>
+
+              ${ui.editingCell ? (() => {
+                const { dow, period, existing } = ui.editingCell;
+                const p = DEFAULT_PERIODS[period];
+                return `
+                  <form id="tt-edit-form" style="border:1px solid var(--primary,#2155cd); background:color-mix(in srgb, var(--primary,#2155cd) 6%, var(--card,#fff)); border-radius:10px; padding:12px; margin-bottom:12px;">
+                    <div style="font-weight:700; margin-bottom:8px;">${DAY_NAMES_JA[dow]}曜 ${period}限（${p.start}–${p.end}）</div>
+                    <div class="form-grid">
+                      <div><label class="lbl">科目名</label><input class="input" id="tt-subj" value="${esc(existing?.subject_name || '')}" required /></div>
+                      <div><label class="lbl">教室</label><input class="input" id="tt-room" value="${esc(existing?.room || '')}" /></div>
+                      <div><label class="lbl">担当教員</label><input class="input" id="tt-inst" value="${esc(existing?.instructor || '')}" /></div>
+                    </div>
+                    <div style="margin-top:8px;"><label class="lbl">科目メモ</label><input class="input" id="tt-notes" value="${esc(existing?.notes || '')}" /></div>
+                    <div class="row between" style="margin-top:10px;">
+                      <div>${existing ? `<button type="button" class="btn btn-sm btn-danger" id="tt-del">このコマを削除</button>` : ''}</div>
+                      <div class="row">
+                        <button type="button" class="btn btn-sm" id="tt-cancel">キャンセル</button>
+                        <button type="submit" class="btn btn-sm btn-primary">保存</button>
+                      </div>
+                    </div>
+                  </form>
+                `;
+              })() : ''}
+
+              <div class="table-wrap">
+                <table class="tt-table">
+                  <thead>
+                    <tr>
+                      <th style="width:94px;">時限</th>
+                      ${[0, 1, 2, 3, 4, 5].map(d => `<th>${DAY_NAMES_JA[d]}曜</th>`).join('')}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${[1, 2, 3, 4, 5].map(p => `
+                      <tr>
+                        <th>
+                          <div>${p}限</div>
+                          <div class="mono muted" style="font-weight:500;">${DEFAULT_PERIODS[p].start}–${DEFAULT_PERIODS[p].end}</div>
+                        </th>
+                        ${[0, 1, 2, 3, 4, 5].map(d => {
+                          const slot = state.timetable.find(s => Number(s.day_of_week) === d && Number(s.period) === p);
+                          return `
+                            <td class="tt-cell" data-tt-cell="${d}-${p}">
+                              ${slot ? `
+                                <div class="tt-card">
+                                  <div style="font-weight:700;">${esc(slot.subject_name)}</div>
+                                  ${slot.room ? `<div class="muted">${esc(slot.room)}</div>` : ''}
+                                  ${slot.notes ? `<div class="muted" style="font-size:11px;">${esc(slot.notes)}</div>` : ''}
+                                </div>
+                              ` : '<span class="muted" style="opacity:0.4;">+</span>'}
+                            </td>
+                          `;
+                        }).join('')}
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">📆 週間統合カレンダー（${weekDates[0]} 〜 ${weekDates[6]}）</h2>
+                <div class="row">
+                  <span class="badge b-info">大学授業</span>
+                  <span class="badge b-warn">スケジュール</span>
+                  <span class="badge b-danger">タスク締切</span>
+                </div>
+              </div>
+              <div class="week-grid">
+                ${weekDates.map((dStr, dow) => {
+                  const dCls = state.timetable.filter(s => Number(s.day_of_week) === dow);
+                  const dSch = state.schedules.filter(sc => (sc.start_at || '').startsWith(dStr));
+                  const dDue = state.tasks.filter(t => t.status !== '完了' && (t.due_at || '').startsWith(dStr));
+                  return `
+                    <div class="week-col ${dStr === today ? 'is-today' : ''}">
+                      <div class="row between">
+                        <strong style="font-size:12px;">${dStr.slice(5)} (${DAY_NAMES_JA[dow]})</strong>
+                        ${dStr === today ? '<span class="badge b-info">今日</span>' : ''}
+                      </div>
+                      ${dCls.map(c => `
+                        <div class="week-ev" style="border-left-color:#1d4ed8;">
+                          <div class="mono muted">${c.start_time}–${c.end_time}</div>
+                          <div style="font-weight:600;">${esc(c.subject_name)}</div>
+                        </div>
+                      `).join('')}
+                      ${dSch.map(sc => `
+                        <div class="week-ev" style="border-left-color:${CAT_COLORS[sc.category] || '#ea580c'};">
+                          <div class="row between">
+                            <span class="mono muted">${sc.start_at.slice(11, 16)} [${esc(sc.category)}${sc.subcategory ? '/' + esc(sc.subcategory) : ''}]</span>
+                            <button class="btn-icon" style="padding:1px;" data-del-sched="${sc.id}" title="予定削除">×</button>
+                          </div>
+                          <div style="font-weight:600;">${esc(sc.title)}</div>
+                        </div>
+                      `).join('')}
+                      ${dDue.map(t => `
+                        <div class="week-ev" style="border-left-color:#dc2626;">
+                          <div class="mono" style="font-size:11px; color:var(--error,#c81e1e); font-weight:700;">締切 ${t.due_at.slice(11, 16)}</div>
+                          <div style="font-weight:600;">${esc(t.title)}</div>
+                        </div>
+                      `).join('')}
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </section>
+          </div>
+        `;
+      }
+
+      function renderSettings() {
+        const previewText = buildNotificationText(ui.notifySlot);
+        return `
+          <div class="stack">
+            <header class="page-head" style="margin-bottom:0;">
+              <div>
+                <h1>通知・バックアップ設定（完全オフライン対応）</h1>
+                <p>08:00 / 17:00 / 21:00 JST 通知プレビュー、JSONバックアップ復元、作業時間帯設定</p>
+              </div>
+            </header>
+
+            <div class="two-col-eq">
+              <section class="panel">
+                <div class="panel-head"><h2 class="panel-title">🔔 定時通知プレビュー（08:00 / 17:00 / 21:00 JST）</h2></div>
+                <div class="chips" style="margin-bottom:10px;">
+                  <button class="chip ${ui.notifySlot === 'morning' ? 'active' : ''}" data-nslot="morning">08:00 朝のまとめ</button>
+                  <button class="chip ${ui.notifySlot === 'deadline' ? 'active' : ''}" data-nslot="deadline">17:00 期限チェック</button>
+                  <button class="chip ${ui.notifySlot === 'night' ? 'active' : ''}" data-nslot="night">21:00 夜＆翌日</button>
+                </div>
+                <pre class="preview-pre">${esc(previewText)}</pre>
+                <div class="row" style="margin-top:10px; justify-content:flex-end;">
+                  <button class="btn btn-sm" id="btn-copy-notify">📋 文面コピー</button>
+                  <button class="btn btn-sm" id="btn-browser-notify">🖥️ ブラウザ通知テスト</button>
+                  <button class="btn btn-sm btn-primary" id="btn-discord-send">Discord Webhook送信 (オンライン時)</button>
+                </div>
+              </section>
+
+              <div class="stack">
+                <form class="panel" id="settings-form">
+                  <div class="panel-head"><h2 class="panel-title">⚙️ 作業時間帯・ポモドーロ・任意Webhook設定</h2></div>
+                  <div class="form-grid">
+                    <div><label class="lbl">作業開始</label><input class="input" id="set-wstart" value="${esc(state.settings.work_start)}" /></div>
+                    <div><label class="lbl">作業終了 (24:00可)</label><input class="input" id="set-wend" value="${esc(state.settings.work_end)}" /></div>
+                    <div><label class="lbl">ポモドーロ(分)</label><input type="number" min="15" max="60" class="input" id="set-pomo" value="${state.settings.pomodoro_minutes}" /></div>
+                  </div>
+                  <div style="margin-top:10px;">
+                    <label class="lbl">Discord Webhook URL（任意・このブラウザ内のみ保存）</label>
+                    <input type="password" class="input" id="set-discord" placeholder="https://discord.com/api/webhooks/..." value="${esc(state.settings.discord_webhook_url || '')}" />
+                  </div>
+                  <div class="row between" style="margin-top:12px;">
+                    <span class="muted">※ LINE Messaging API / Notion / iCloud CalDAV の定時自動実行はワークスペースの scripts/ と sidecar.json で利用可能</span>
+                    <button type="submit" class="btn btn-sm btn-primary">設定を保存</button>
+                  </div>
+                </form>
+
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2 class="panel-title">🛡️ オフラインデータ移行＆自動バックアップ</h2>
+                    <button class="btn btn-sm" id="btn-manual-bk">今すぐスナップショット</button>
+                  </div>
+                  <div class="row" style="margin-bottom:8px;">
+                    <button class="btn btn-sm btn-primary" id="btn-json-export">💾 JSONファイル書き出し</button>
+                    <button class="btn btn-sm" id="btn-json-import">📂 JSONファイル復元</button>
+                  </div>
+                  <div class="row" style="margin-bottom:8px;">
+                    <button class="btn btn-sm" id="btn-copy-sync">📋 PC⇔iPhone用データコピー</button>
+                    <button class="btn btn-sm" id="btn-paste-sync">📥 貼り付けて同期</button>
+                  </div>
+                  <div class="row" style="margin-bottom:12px;">
+                    <button class="btn btn-sm" id="btn-reset-seed">🧪 サンプルデータを読み込む</button>
+                    <button class="btn btn-sm btn-danger" id="btn-clear-empty">🧹 全データを空にする</button>
+                  </div>
+                  <div class="lbl">ブラウザ内自動バックアップ履歴（最新15世代）</div>
+                  <div class="stack-sm" style="max-height:175px; overflow-y:auto;">
+                    ${(state.backups || []).map(b => `
+                      <div class="row between" style="padding:6px 9px; border-radius:7px; background:var(--background,#f6f5f1); font-size:12px;">
+                        <span class="mono">${esc(b.created_at.replace('T', ' ').slice(0, 16))} ・ ${esc(b.reason)}</span>
+                        <button class="btn btn-sm" data-restore-bk="${esc(b.id)}">復元</button>
+                      </div>
+                    `).join('') || '<div class="muted">まだバックアップ履歴はありません</div>'}
+                  </div>
+                </section>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      function bindEvents() {
+        document.querySelectorAll('#main-nav .nav-btn').forEach(btn => {
+          btn.onclick = () => { ui.tab = btn.dataset.tab; render(); };
+        });
+
+        const dashDate = document.getElementById('dash-date');
+        if (dashDate) dashDate.onchange = e => { ui.selectedDate = e.target.value; render(); };
+
+        const rebuildBtn = document.getElementById('btn-rebuild-day');
+        if (rebuildBtn) rebuildBtn.onclick = () => {
+          createAutoBackup(`rebuild_${ui.selectedDate}`);
+          buildDaySchedule(ui.selectedDate, true);
+          showToast(`${ui.selectedDate} のタイムスケジュールを自動編成しました`);
+    
+      if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('./sw.js').then(() => {
+            const ns = document.getElementById('net-status');
+            if (ns && navigator.onLine) {
+              ns.innerHTML = '<span class="status-dot dot-ok"></span>PWAオフライン準備OK';
+            }
+          }).catch(() => {});
+        });
+      }
+      render();
+        };
+
+        const memoForm = document.getElementById('memo-form');
+        if (memoForm) memoForm.onsubmit = e => {
+          e.preventDefault();
+          const val = document.getElementById('memo-input').value.trim();
+          if (!val) return;
+          ui.memoText = val;
+          const p = parseNaturalMemo(val);
+          ui.parsedMemo = p;
+          ui.draftMemo = { ...p.extracted };
+          const iso = p.extracted.due_at || p.extracted.start_at || '';
+          ui.clarifyDate = iso ? iso.slice(0, 10) : '';
+          ui.clarifyTime = iso ? iso.slice(11, 16) : '';
+          ui.clarifyEnd = p.extracted.end_at ? p.extracted.end_at.slice(11, 16) : '';
+          render();
+        };
+
+        document.querySelectorAll('[data-sample-memo]').forEach(btn => {
+          btn.onclick = () => {
+            ui.memoText = btn.dataset.sampleMemo;
+            const p = parseNaturalMemo(ui.memoText);
+            ui.parsedMemo = p;
+            ui.draftMemo = { ...p.extracted };
+            const iso = p.extracted.due_at || p.extracted.start_at || '';
+            ui.clarifyDate = iso ? iso.slice(0, 10) : '';
+            ui.clarifyTime = iso ? iso.slice(11, 16) : '';
+            ui.clarifyEnd = p.extracted.end_at ? p.extracted.end_at.slice(11, 16) : '';
+            render();
+          };
+        });
+
+        document.querySelectorAll('[data-clarify-field]').forEach(btn => {
+          btn.onclick = () => {
+            if (btn.dataset.clarifyField === 'date') ui.clarifyDate = btn.dataset.clarifyVal;
+            else ui.clarifyTime = btn.dataset.clarifyVal;
+            render();
+          };
+        });
+
+        const dmKind = document.getElementById('dm-kind');
+        if (dmKind) dmKind.onchange = e => {
+          ui.draftMemo.kind = e.target.value;
+          ui.draftMemo.category = e.target.value === 'タスク' ? TASK_CATEGORIES[0] : SCHEDULE_CATEGORIES[0];
+          ui.draftMemo.subcategory = null;
+          render();
+        };
+        const dmCat = document.getElementById('dm-cat');
+        if (dmCat) dmCat.onchange = e => {
+          ui.draftMemo.category = e.target.value;
+          ui.draftMemo.subcategory = (e.target.value === 'サークル仕事' || e.target.value === 'サークル') ? (ui.draftMemo.subcategory || 'その他') : null;
+          render();
+        };
+        const dmCancel = document.getElementById('dm-cancel');
+        if (dmCancel) dmCancel.onclick = () => { ui.parsedMemo = null; ui.draftMemo = null; render(); };
+
+        const dmCommit = document.getElementById('dm-commit');
+        if (dmCommit) dmCommit.onclick = () => {
+          const title = document.getElementById('dm-title').value.trim();
+          const kind = document.getElementById('dm-kind').value;
+          const cat = document.getElementById('dm-cat').value;
+          const subEl = document.getElementById('dm-sub');
+          const sub = subEl ? subEl.value : null;
+          const dVal = document.getElementById('dm-date').value;
+          const tVal = document.getElementById('dm-time').value;
+          if (!title) return showToast('タイトルを入力してください');
+
+          if (kind === 'タスク') {
+            if (ui.parsedMemo.needs_clarification && !dVal) {
+              return showToast('日付を確定してから登録してください');
+            }
+            const est = Math.max(25, Number(document.getElementById('dm-min')?.value || 25));
+            const prio = document.getElementById('dm-prio')?.value || '中';
+            const dueIso = dVal ? `${dVal}T${tVal || '23:59'}+09:00` : null;
+            state.tasks.push({
+              id: nextId(),
+              title,
+              category: cat,
+              subcategory: cat === 'サークル仕事' ? (sub || 'その他') : null,
+              status: '未着手',
+              priority: prio,
+              due_at: dueIso,
+              estimated_minutes: est,
+              pomodoro_count: minsToPomos(est, state.settings.pomodoro_minutes),
+              remind_at: dueIso ? shiftIsoMinutes(dueIso, -(DEFAULT_TASK_REMIND[cat] || 180)) : null,
+              notes: ui.parsedMemo.notes_from_parser.join(' / '),
+              steps: [],
+            });
+          } else {
+            if (!dVal || !tVal) return showToast('スケジュールの日付と開始時刻を確定してください');
+            const endInput = document.getElementById('dm-end')?.value;
+            const startIso = `${dVal}T${tVal}+09:00`;
+            const endIso = endInput
+              ? `${dVal}T${endInput}+09:00`
+              : `${dVal}T${minToHhmm(Math.min(1439, hhmmToMin(tVal) + 60))}+09:00`;
+            state.schedules.push({
+              id: nextId(),
+              title,
+              category: cat,
+              subcategory: cat === 'サークル' ? (sub || 'その他') : null,
+              start_at: startIso,
+              end_at: endIso,
+              location: '',
+              notes: ui.parsedMemo.notes_from_parser.join(' / '),
+              source: 'local',
+              external_uid: uid('sched'),
+            });
+          }
+          ui.memoText = '';
+          ui.parsedMemo = null;
+          ui.draftMemo = null;
+          buildDaySchedule(ui.selectedDate, true);
+          saveState(state);
+          showToast(`「${title}」を${kind}として登録しました`);
+          render();
+        };
+
+        document.querySelectorAll('[data-edit-blk]').forEach(b => {
+          b.onclick = () => { ui.editingBlockId = b.dataset.editBlk; render(); };
+        });
+        const ebClose = document.getElementById('eb-close');
+        if (ebClose) ebClose.onclick = () => { ui.editingBlockId = null; render(); };
+        document.querySelectorAll('[data-save-blk]').forEach(btn => {
+          btn.onclick = () => {
+            const blks = state.dayPlans[ui.selectedDate] || [];
+            const target = blks.find(x => x.id === btn.dataset.saveBlk);
+            if (target) {
+              target.start_time = document.getElementById('eb-start').value;
+              target.end_time = document.getElementById('eb-end').value;
+              target.is_locked = true;
+              blks.sort((a, b) => hhmmToMin(a.start_time) - hhmmToMin(b.start_time));
+              saveState(state);
+              showToast('時刻を調整して固定しました');
+            }
+            ui.editingBlockId = null;
+            render();
+          };
+        });
+        document.querySelectorAll('[data-lock-blk]').forEach(btn => {
+          btn.onclick = () => {
+            const blks = state.dayPlans[ui.selectedDate] || [];
+            const target = blks.find(x => x.id === btn.dataset.lockBlk);
+            if (target) { target.is_locked = !target.is_locked; saveState(state); }
+            render();
+          };
+        });
+        document.querySelectorAll('[data-del-blk]').forEach(btn => {
+          btn.onclick = () => {
+            createAutoBackup('delete_block');
+            state.dayPlans[ui.selectedDate] = (state.dayPlans[ui.selectedDate] || []).filter(x => x.id !== btn.dataset.delBlk);
+            saveState(state);
+            showToast('ブロックを削除しました（バックアップ済）');
+            render();
+          };
+        });
+        document.querySelectorAll('[data-jump-task]').forEach(el => {
+          el.onclick = () => { ui.selectedTaskId = Number(el.dataset.jumpTask); ui.tab = 'tasks'; render(); };
+        });
+
+        const toggleAddTask = document.getElementById('btn-toggle-add-task');
+        if (toggleAddTask) toggleAddTask.onclick = () => { ui.showAddTask = !ui.showAddTask; render(); };
+        const ntCancel = document.getElementById('nt-cancel');
+        if (ntCancel) ntCancel.onclick = () => { ui.showAddTask = false; render(); };
+        const ntCat = document.getElementById('nt-cat');
+        if (ntCat) ntCat.onchange = () => {
+          document.getElementById('nt-sub-wrap').classList.toggle('hidden', ntCat.value !== 'サークル仕事');
+        };
+        const addTaskForm = document.getElementById('add-task-form');
+        if (addTaskForm) addTaskForm.onsubmit = e => {
+          e.preventDefault();
+          const cat = document.getElementById('nt-cat').value;
+          const dueRaw = document.getElementById('nt-due').value;
+          const dueIso = dueRaw ? `${dueRaw}+09:00` : null;
+          const mins = Math.max(25, Number(document.getElementById('nt-min').value || 50));
+          const created = {
+            id: nextId(),
+            title: document.getElementById('nt-title').value.trim(),
+            category: cat,
+            subcategory: cat === 'サークル仕事' ? document.getElementById('nt-sub').value : null,
+            status: '未着手',
+            priority: document.getElementById('nt-prio').value,
+            due_at: dueIso,
+            estimated_minutes: mins,
+            pomodoro_count: minsToPomos(mins, state.settings.pomodoro_minutes),
+            remind_at: dueIso ? shiftIsoMinutes(dueIso, -(DEFAULT_TASK_REMIND[cat] || 180)) : null,
+            notes: document.getElementById('nt-notes').value.trim(),
+            steps: [],
+          };
+          state.tasks.push(created);
+          ui.showAddTask = false;
+          ui.selectedTaskId = created.id;
+          saveState(state);
+          showToast(`「${created.title}」を作成しました`);
+          render();
+        };
+
+        document.querySelectorAll('[data-fcat]').forEach(b => { b.onclick = () => { ui.filterCat = b.dataset.fcat; if (ui.filterCat !== 'サークル仕事') ui.filterSub = ''; render(); }; });
+        document.querySelectorAll('[data-fsub]').forEach(b => { b.onclick = () => { ui.filterSub = b.dataset.fsub; render(); }; });
+        document.querySelectorAll('[data-fst]').forEach(b => { b.onclick = () => { ui.filterStatus = b.dataset.fst; render(); }; });
+
+        document.querySelectorAll('[data-select-task]').forEach(el => {
+          el.onclick = () => { ui.selectedTaskId = Number(el.dataset.selectTask); ui.reverseProposal = null; render(); };
+        });
+        document.querySelectorAll('[data-task-status]').forEach(sel => {
+          sel.onclick = e => e.stopPropagation();
+          sel.onchange = e => {
+            e.stopPropagation();
+            const t = state.tasks.find(x => x.id === Number(sel.dataset.taskStatus));
+            if (t) { t.status = sel.value; saveState(state); showToast(`ステータスを「${t.status}」へ更新`); render(); }
+          };
+        });
+        document.querySelectorAll('[data-del-task]').forEach(btn => {
+          btn.onclick = e => {
+            e.stopPropagation();
+            if (!confirm('このタスクを削除しますか？（削除前に自動バックアップを作成します）')) return;
+            createAutoBackup(`delete_task_${btn.dataset.delTask}`);
+            state.tasks = state.tasks.filter(x => x.id !== Number(btn.dataset.delTask));
+            saveState(state);
+            showToast('タスクを削除しました（バックアップ済）');
+            render();
+          };
+        });
+
+        const btnProposeRev = document.getElementById('btn-propose-rev');
+        if (btnProposeRev) btnProposeRev.onclick = () => {
+          const t = state.tasks.find(x => x.id === ui.selectedTaskId);
+          if (!t) return;
+          const prop = proposeReversePlan(t);
+          ui.reverseProposal = { taskId: t.id, capacity_sufficient: prop.capacity_sufficient, steps: prop.proposed_steps };
+          render();
+        };
+        const btnCancelRev = document.getElementById('btn-cancel-rev');
+        if (btnCancelRev) btnCancelRev.onclick = () => { ui.reverseProposal = null; render(); };
+        const btnCommitRev = document.getElementById('btn-commit-rev');
+        if (btnCommitRev) btnCommitRev.onclick = () => {
+          const t = state.tasks.find(x => x.id === ui.selectedTaskId);
+          if (!t || !ui.reverseProposal) return;
+          createAutoBackup(`reverse_plan_task_${t.id}`);
+          t.steps = ui.reverseProposal.steps.map((st, idx) => {
+            const title = document.querySelector(`[data-rp-title="${idx}"]`)?.value.trim() || st.title;
+            const date = document.querySelector(`[data-rp-date="${idx}"]`)?.value || st.target_date;
+            const mins = Math.max(25, Number(document.querySelector(`[data-rp-min="${idx}"]`)?.value || st.estimated_minutes));
+            return {
+              ...st,
+              step_order: idx + 1,
+              title,
+              target_date: date,
+              estimated_minutes: mins,
+              pomodoro_count: minsToPomos(mins, state.settings.pomodoro_minutes),
+            };
+          });
+          ui.reverseProposal = null;
+          saveState(state);
+          showToast(`逆算計画（${t.steps.length}ステップ）を登録しました`);
+          render();
+        };
+        document.querySelectorAll('[data-toggle-step]').forEach(btn => {
+          btn.onclick = () => {
+            const t = state.tasks.find(x => x.id === ui.selectedTaskId);
+            const st = t?.steps?.find(s => s.id === Number(btn.dataset.toggleStep));
+            if (st) { st.status = st.status === '完了' ? '未着手' : '完了'; saveState(state); render(); }
+          };
+        });
+
+        document.querySelectorAll('[data-tt-cell]').forEach(td => {
+          td.onclick = () => {
+            const [dow, period] = td.dataset.ttCell.split('-').map(Number);
+            const existing = state.timetable.find(s => Number(s.day_of_week) === dow && Number(s.period) === period) || null;
+            ui.editingCell = { dow, period, existing };
+            render();
+          };
+        });
+        const ttCancel = document.getElementById('tt-cancel');
+        if (ttCancel) ttCancel.onclick = () => { ui.editingCell = null; render(); };
+        const ttDel = document.getElementById('tt-del');
+        if (ttDel) ttDel.onclick = () => {
+          if (!ui.editingCell?.existing) return;
+          createAutoBackup('delete_timetable');
+          state.timetable = state.timetable.filter(s => s.id !== ui.editingCell.existing.id);
+          ui.editingCell = null;
+          saveState(state);
+          showToast('時間割枠を削除しました（バックアップ済）');
+          render();
+        };
+        const ttForm = document.getElementById('tt-edit-form');
+        if (ttForm) ttForm.onsubmit = e => {
+          e.preventDefault();
+          const { dow, period, existing } = ui.editingCell;
+          const p = DEFAULT_PERIODS[period];
+          const rec = {
+            id: existing ? existing.id : nextId(),
+            day_of_week: dow,
+            period,
+            start_time: p.start,
+            end_time: p.end,
+            subject_name: document.getElementById('tt-subj').value.trim(),
+            room: document.getElementById('tt-room').value.trim(),
+            instructor: document.getElementById('tt-inst').value.trim(),
+            notes: document.getElementById('tt-notes').value.trim(),
+          };
+          if (existing) {
+            state.timetable = state.timetable.map(s => (s.id === existing.id ? rec : s));
+          } else {
+            state.timetable.push(rec);
+          }
+          ui.editingCell = null;
+          saveState(state);
+          showToast('時間割を保存しました');
+          render();
+        };
+
+        const toggleSched = document.getElementById('btn-toggle-add-sched');
+        if (toggleSched) toggleSched.onclick = () => { ui.showAddSched = !ui.showAddSched; render(); };
+        const nsCancel = document.getElementById('ns-cancel');
+        if (nsCancel) nsCancel.onclick = () => { ui.showAddSched = false; render(); };
+        const nsCat = document.getElementById('ns-cat');
+        if (nsCat) nsCat.onchange = () => {
+          document.getElementById('ns-sub-wrap').classList.toggle('hidden', nsCat.value !== 'サークル');
+        };
+        const addSchedForm = document.getElementById('add-sched-form');
+        if (addSchedForm) addSchedForm.onsubmit = e => {
+          e.preventDefault();
+          const cat = document.getElementById('ns-cat').value;
+          const d = document.getElementById('ns-date').value;
+          const st = document.getElementById('ns-start').value;
+          const en = document.getElementById('ns-end').value;
+          state.schedules.push({
+            id: nextId(),
+            title: document.getElementById('ns-title').value.trim(),
+            category: cat,
+            subcategory: cat === 'サークル' ? document.getElementById('ns-sub').value : null,
+            start_at: `${d}T${st}+09:00`,
+            end_at: `${d}T${en}+09:00`,
+            location: document.getElementById('ns-loc').value.trim(),
+            notes: '',
+            source: 'local',
+            external_uid: uid('sched'),
+          });
+          ui.showAddSched = false;
+          saveState(state);
+          showToast('スケジュールを登録しました');
+          render();
+        };
+        document.querySelectorAll('[data-del-sched]').forEach(btn => {
+          btn.onclick = () => {
+            createAutoBackup('delete_schedule');
+            state.schedules = state.schedules.filter(s => s.id !== Number(btn.dataset.delSched));
+            saveState(state);
+            showToast('予定を削除しました（バックアップ済）');
+            render();
+          };
+        });
+
+        const icsExp = document.getElementById('btn-ics-export');
+        if (icsExp) icsExp.onclick = () => {
+          downloadBlob(`planner-hub-${nowJstParts().dateStr}.ics`, exportIcsString(), 'text/calendar;charset=utf-8');
+          showToast('.ics ファイルを書き出しました（iPhoneカレンダーへそのまま追加可能）');
+        };
+        const icsImp = document.getElementById('btn-ics-import');
+        if (icsImp) icsImp.onclick = () => document.getElementById('ics-upload-input').click();
+
+        document.querySelectorAll('[data-nslot]').forEach(b => { b.onclick = () => { ui.notifySlot = b.dataset.nslot; render(); }; });
+        const copyNot = document.getElementById('btn-copy-notify');
+        if (copyNot) copyNot.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(buildNotificationText(ui.notifySlot));
+            showToast('通知文面をコピーしました');
+          } catch {
+            showToast('クリップボードへコピーできませんでした');
+          }
+        };
+        const brNot = document.getElementById('btn-browser-notify');
+        if (brNot) brNot.onclick = async () => {
+          if (!('Notification' in window)) return showToast('このブラウザは通知API非対応です');
+          const perm = await Notification.requestPermission();
+          if (perm === 'granted') {
+            new Notification('Planner Hub テスト通知', { body: buildNotificationText(ui.notifySlot).slice(0, 140) });
+            showToast('ブラウザ通知を送信しました');
+          } else {
+            showToast('ブラウザ通知の権限が許可されていません');
+          }
+        };
+        const discBtn = document.getElementById('btn-discord-send');
+        if (discBtn) discBtn.onclick = async () => {
+          const url = (state.settings.discord_webhook_url || '').trim();
+          if (!url) return showToast('先に右の設定欄へDiscord Webhook URLを保存してください');
+          if (!navigator.onLine) return showToast('現在オフラインのためDiscord送信できません（オンライン復帰後に実行してください）');
+          try {
+            const resp = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ content: buildNotificationText(ui.notifySlot).slice(0, 1950) }),
+            });
+            showToast(resp.ok ? 'Discordへテスト送信しました' : `Discord送信エラー: HTTP ${resp.status}`);
+          } catch (err) {
+            showToast(`送信失敗（オフラインまたはCORS制限）: ${err.message}`);
+          }
+        };
+
+        const setForm = document.getElementById('settings-form');
+        if (setForm) setForm.onsubmit = e => {
+          e.preventDefault();
+          createAutoBackup('update_settings');
+          state.settings.work_start = document.getElementById('set-wstart').value.trim() || '07:00';
+          state.settings.work_end = document.getElementById('set-wend').value.trim() || '24:00';
+          state.settings.pomodoro_minutes = Math.max(15, Math.min(60, Number(document.getElementById('set-pomo').value || 25)));
+          state.settings.discord_webhook_url = document.getElementById('set-discord').value.trim();
+          saveState(state);
+          showToast('設定を保存しました（バックアップ済）');
+          render();
+        };
+
+        const manBk = document.getElementById('btn-manual-bk');
+        if (manBk) manBk.onclick = () => { createAutoBackup('manual'); saveState(state); showToast('スナップショットを作成しました'); render(); };
+
+        document.querySelectorAll('[data-restore-bk]').forEach(btn => {
+          btn.onclick = () => {
+            const bk = (state.backups || []).find(x => x.id === btn.dataset.restoreBk);
+            if (!bk || !confirm(`${bk.created_at.slice(0, 16)} (${bk.reason}) のバックアップを復元しますか？`)) return;
+            state.settings = JSON.parse(JSON.stringify(bk.data.settings));
+            state.timetable = JSON.parse(JSON.stringify(bk.data.timetable));
+            state.tasks = JSON.parse(JSON.stringify(bk.data.tasks));
+            state.schedules = JSON.parse(JSON.stringify(bk.data.schedules));
+            state.dayPlans = JSON.parse(JSON.stringify(bk.data.dayPlans || {}));
+            saveState(state);
+            showToast('バックアップを復元しました');
+            render();
+          };
+        });
+
+        const jsonExp = document.getElementById('btn-json-export');
+        if (jsonExp) jsonExp.onclick = () => {
+          downloadBlob(`planner-hub-backup-${nowJstParts().dateStr}.json`, JSON.stringify(state, null, 2), 'application/json');
+          showToast('全データJSONバックアップを書き出しました');
+        };
+        const jsonImp = document.getElementById('btn-json-import');
+        if (jsonImp) jsonImp.onclick = () => document.getElementById('json-upload-input').click();
+
+        const copySync = document.getElementById('btn-copy-sync');
+        if (copySync) copySync.onclick = async () => {
+          try {
+            const payload = JSON.stringify({
+              version: state.version,
+              nextId: state.nextId,
+              settings: state.settings,
+              timetable: state.timetable,
+              tasks: state.tasks,
+              schedules: state.schedules,
+              dayPlans: state.dayPlans,
+            });
+            await navigator.clipboard.writeText(payload);
+            showToast('同期用データをコピーしました（iCloudメモ等で別端末へ貼り付けできます）');
+          } catch {
+            showToast('コピーに失敗しました。JSONファイル書き出しをご利用ください');
+          }
+        };
+
+        const pasteSync = document.getElementById('btn-paste-sync');
+        if (pasteSync) pasteSync.onclick = () => {
+          const raw = prompt('別端末でコピーした同期用JSONデータを貼り付けてください（反映前に自動バックアップされます）:');
+          if (!raw || !raw.trim()) return;
+          try {
+            const parsed = JSON.parse(raw.trim());
+            if (!Array.isArray(parsed.tasks) || !Array.isArray(parsed.timetable)) throw new Error('形式が不正です');
+            createAutoBackup('before_paste_sync');
+            const bks = state.backups;
+            state = { ...createEmptyState(), ...parsed, backups: bks };
+            saveState(state);
+            showToast('別端末のデータを同期・反映しました！');
+            render();
+          } catch (err) {
+            showToast(`同期エラー: ${err.message}`);
+          }
+        };
+
+        const resetBtn = document.getElementById('btn-reset-seed');
+        if (resetBtn) resetBtn.onclick = () => {
+          if (!confirm('お試し用のサンプルデータ（時間割・課題・予定）を読み込みますか？（現在のデータは自動バックアップへ退避されます）')) return;
+          createAutoBackup('before_load_sample');
+          const bks = state.backups;
+          state = createSeedState();
+          state.backups = bks;
+          saveState(state);
+          showToast('サンプルデータを読み込みました');
+          render();
+        };
+
+        const clearBtn = document.getElementById('btn-clear-empty');
+        if (clearBtn) clearBtn.onclick = () => {
+          if (!confirm('すべてのタスク・時間割・予定を空の状態に戻しますか？（現在のデータは自動バックアップへ退避されます）')) return;
+          createAutoBackup('before_clear_empty');
+          const bks = state.backups;
+          state = createEmptyState();
+          state.backups = bks;
+          saveState(state);
+          showToast('クリーンな空の状態に戻しました');
+          render();
+        };
+      }
+
+      document.getElementById('ics-upload-input').onchange = async e => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const text = await file.text();
+        const count = importIcsString(text);
+        e.target.value = '';
+        showToast(`.ics から ${count} 件の予定を取り込みました`);
+        render();
+      };
+
+      document.getElementById('json-upload-input').onchange = async e => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          const parsed = JSON.parse(await file.text());
+          if (!Array.isArray(parsed.tasks) || !Array.isArray(parsed.timetable)) throw new Error('形式が不正です');
+          createAutoBackup('before_json_import');
+          const bks = state.backups;
+          state = { ...createEmptyState(), ...parsed, backups: bks };
+          saveState(state);
+          showToast('JSONバックアップから復元しました');
+          render();
+        } catch (err) {
+          showToast(`JSON復元エラー: ${err.message}`);
+        } finally {
+          e.target.value = '';
+        }
+      };
+
+      window.addEventListener('online', updateMetaBar);
+      window.addEventListener('offline', updateMetaBar);
+      setInterval(updateMetaBar, 30000);
+
+      render();
+    })();
+  </script>
+</body>
+</html>
