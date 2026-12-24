@@ -1414,21 +1414,56 @@
       }
 
       // ============================================================
-      // 6. Client-Side Offline .ics Generator & Parser
+      // 6. Client-Side Offline iPhone Calendar (.ics & Shortcuts) Sync
       // ============================================================
       function isoToIcsLocal(iso) {
         return `${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}T${iso.slice(11, 13)}${iso.slice(14, 16)}00`;
       }
 
-      function exportIcsString() {
+      function escIcsText(s) {
+        return String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+      }
+
+      function unescIcsText(s) {
+        return String(s || '').replace(/\\n/gi, '\n').replace(/\\,/g, ',').replace(/\\;/g, ';').replace(/\\\\/g, '\\');
+      }
+
+      function guessScheduleCategory(summary) {
+        const sub = detectCircleSub(summary);
+        if (sub || ['サークル', '部活', 'MTG', 'mtg', 'ミーティング', '練習'].some(k => summary.includes(k))) {
+          return { category: 'サークル', subcategory: sub || 'その他' };
+        }
+        if (['授業', '講義', 'ゼミ', '演習', '補講'].some(k => summary.includes(k))) return { category: '大学授業', subcategory: null };
+        if (['バイト', 'シフト', '出勤'].some(k => summary.includes(k))) return { category: 'バイト', subcategory: null };
+        if (['締切', '締め切り', '提出'].some(k => summary.includes(k))) return { category: '締め切り', subcategory: null };
+        if (['遊び', '飲み会', 'ライブ', '映画', 'カラオケ', '旅行'].some(k => summary.includes(k))) return { category: '遊び', subcategory: null };
+        if (['外出', '病院', '歯医者', '美容院', '通院', '面談'].some(k => summary.includes(k))) return { category: '外出', subcategory: null };
+        return { category: 'その他', subcategory: null };
+      }
+
+      function exportIcsString(options = {}) {
+        const includeDeadlines = options.includeDeadlines !== false;
+        const includeTimetable = Boolean(options.includeTimetable);
+        const activeTerm = getActiveTerm();
         const lines = [
           'BEGIN:VCALENDAR',
           'VERSION:2.0',
           'PRODID:-//Personal Planner Hub Offline//JP',
+          'CALSCALE:GREGORIAN',
           'X-WR-CALNAME:Planner Hub 予定＆締切',
           'X-WR-TIMEZONE:Asia/Tokyo',
+          'BEGIN:VTIMEZONE',
+          'TZID:Asia/Tokyo',
+          'BEGIN:STANDARD',
+          'DTSTART:19700101T000000',
+          'TZOFFSETFROM:+0900',
+          'TZOFFSETTO:+0900',
+          'TZNAME:JST',
+          'END:STANDARD',
+          'END:VTIMEZONE',
         ];
         const stamp = nowJstParts().iso.replace(/[-:]/g, '').slice(0, 15) + 'Z';
+
         state.schedules.forEach(sc => {
           const catLbl = sc.subcategory ? `${sc.category}/${sc.subcategory}` : sc.category;
           lines.push(
@@ -1437,58 +1472,155 @@
             `DTSTAMP:${stamp}`,
             `DTSTART;TZID=Asia/Tokyo:${isoToIcsLocal(sc.start_at)}`,
             `DTEND;TZID=Asia/Tokyo:${isoToIcsLocal(sc.end_at)}`,
-            `SUMMARY:[${catLbl}] ${sc.title}`,
-            ...(sc.location ? [`LOCATION:${sc.location}`] : []),
-            ...(sc.notes ? [`DESCRIPTION:${sc.notes.replace(/\n/g, '\\n')}`] : []),
+            `SUMMARY:${escIcsText(`[${catLbl}] ${sc.title}`)}`,
+            ...(sc.location ? [`LOCATION:${escIcsText(sc.location)}`] : []),
+            ...(sc.notes ? [`DESCRIPTION:${escIcsText(sc.notes)}`] : []),
             'BEGIN:VALARM',
             'ACTION:DISPLAY',
-            `DESCRIPTION:リマインド: ${sc.title}`,
+            `DESCRIPTION:${escIcsText('リマインド: ' + sc.title)}`,
             'TRIGGER:-PT60M',
             'END:VALARM',
             'END:VEVENT'
           );
         });
-        state.tasks.filter(t => t.status !== '完了' && t.due_at).forEach(t => {
-          const catLbl = t.subcategory ? `${t.category}/${t.subcategory}` : t.category;
-          const startIso = shiftIsoMinutes(t.due_at, -30) || t.due_at;
-          lines.push(
-            'BEGIN:VEVENT',
-            `UID:task-${t.id}@planner-offline`,
-            `DTSTAMP:${stamp}`,
-            `DTSTART;TZID=Asia/Tokyo:${isoToIcsLocal(startIso)}`,
-            `DTEND;TZID=Asia/Tokyo:${isoToIcsLocal(t.due_at)}`,
-            `SUMMARY:【締切】${t.title} (${catLbl})`,
-            `DESCRIPTION:優先度:${t.priority} / ${t.pomodoro_count}ポモドーロ`,
-            'BEGIN:VALARM',
-            'ACTION:DISPLAY',
-            `DESCRIPTION:締切リマインド: ${t.title}`,
-            'TRIGGER:-P1D',
-            'END:VALARM',
-            'END:VEVENT'
-          );
-        });
+
+        if (includeDeadlines) {
+          state.tasks.filter(t => t.status !== '完了' && t.due_at).forEach(t => {
+            const catLbl = t.subcategory ? `${t.category}/${t.subcategory}` : t.category;
+            const startIso = shiftIsoMinutes(t.due_at, -30) || t.due_at;
+            lines.push(
+              'BEGIN:VEVENT',
+              `UID:task-${t.id}@planner-offline`,
+              `DTSTAMP:${stamp}`,
+              `DTSTART;TZID=Asia/Tokyo:${isoToIcsLocal(startIso)}`,
+              `DTEND;TZID=Asia/Tokyo:${isoToIcsLocal(t.due_at)}`,
+              `SUMMARY:${escIcsText(`【締切】${t.title} (${catLbl})`)}`,
+              `DESCRIPTION:${escIcsText(`優先度:${t.priority} / ${t.pomodoro_count}ポモドーロ`)}`,
+              'BEGIN:VALARM',
+              'ACTION:DISPLAY',
+              `DESCRIPTION:${escIcsText('締切リマインド: ' + t.title)}`,
+              'TRIGGER:-P1D',
+              'END:VALARM',
+              'END:VEVENT'
+            );
+          });
+        }
+
+        if (includeTimetable) {
+          const today = nowJstParts().dateStr;
+          const todayDow = weekdayMon0(today);
+          const monday = addDaysStr(today, -todayDow);
+          const bydayMap = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+          getTimetableForTerm(activeTerm).forEach(slot => {
+            const firstDate = addDaysStr(monday, Number(slot.day_of_week));
+            const startIso = `${firstDate}T${slot.start_time}+09:00`;
+            const endIso = `${firstDate}T${slot.end_time}+09:00`;
+            lines.push(
+              'BEGIN:VEVENT',
+              `UID:timetable-${slot.id}-${activeTerm}@planner-offline`,
+              `DTSTAMP:${stamp}`,
+              `DTSTART;TZID=Asia/Tokyo:${isoToIcsLocal(startIso)}`,
+              `DTEND;TZID=Asia/Tokyo:${isoToIcsLocal(endIso)}`,
+              `RRULE:FREQ=WEEKLY;COUNT=10;BYDAY=${bydayMap[Number(slot.day_of_week)] || 'MO'}`,
+              `SUMMARY:${escIcsText(`[${slot.period}限] ${slot.subject_name}`)}`,
+              ...(slot.room ? [`LOCATION:${escIcsText(slot.room)}`] : []),
+              ...(slot.notes || slot.instructor ? [`DESCRIPTION:${escIcsText([slot.instructor, slot.notes].filter(Boolean).join(' / '))}`] : []),
+              'BEGIN:VALARM',
+              'ACTION:DISPLAY',
+              `DESCRIPTION:${escIcsText('授業リマインド: ' + slot.subject_name)}`,
+              'TRIGGER:-PT20M',
+              'END:VALARM',
+              'END:VEVENT'
+            );
+          });
+        }
+
         lines.push('END:VCALENDAR');
         return lines.join('\r\n');
       }
 
-      function importIcsString(rawText) {
+      function upsertImportedEvent(ev) {
+        const { category, subcategory } = guessScheduleCategory(ev.title);
+        const startIso = ev.start_at;
+        const endIso = ev.end_at || shiftIsoMinutes(startIso, 60);
+        const fallbackKey = `key-${startIso.slice(0, 16)}-${ev.title.slice(0, 32)}`;
+        const extUid = ev.external_uid || fallbackKey;
+
+        const existingIdx = state.schedules.findIndex(
+          s => s.external_uid === extUid || (s.start_at === startIso && s.title === ev.title)
+        );
+        const rec = {
+          id: existingIdx >= 0 ? state.schedules[existingIdx].id : nextId(),
+          title: ev.title,
+          category: ev.category || category,
+          subcategory: ev.category ? (ev.subcategory || null) : subcategory,
+          start_at: startIso,
+          end_at: endIso,
+          location: ev.location || '',
+          notes: ev.notes || '',
+          source: ev.source || 'iphone_import',
+          external_uid: extUid,
+        };
+        if (existingIdx >= 0) {
+          state.schedules[existingIdx] = rec;
+          return 'updated';
+        }
+        state.schedules.push(rec);
+        return 'added';
+      }
+
+      function parseFlexibleDateTime(rawVal) {
+        if (!rawVal) return null;
+        const s = String(rawVal).trim();
+        // ISO 8601: 2026-12-25T18:00:00+09:00 or 2026-12-25 18:00
+        let m = s.match(/^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?:[T\s]+(\d{1,2}):(\d{2})(?::\d{2})?(Z|[+-]\d{2}:?\d{2})?)?/);
+        if (m) {
+          const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+          const hh = m[4] !== undefined ? Number(m[4]) : 9;
+          const mm = m[5] !== undefined ? Number(m[5]) : 0;
+          if (m[6] === 'Z') {
+            const utcMs = Date.UTC(y, mo - 1, d, hh, mm);
+            const jst = new Date(utcMs + 9 * 3600000);
+            return `${jst.getUTCFullYear()}-${String(jst.getUTCMonth() + 1).padStart(2, '0')}-${String(jst.getUTCDate()).padStart(2, '0')}T${String(jst.getUTCHours()).padStart(2, '0')}:${String(jst.getUTCMinutes()).padStart(2, '0')}+09:00`;
+          }
+          return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}+09:00`;
+        }
+        // Try native Date parse fallback (e.g. Apple Shortcuts localized strings)
+        const parsedMs = Date.parse(s);
+        if (!Number.isNaN(parsedMs)) {
+          const jst = new Date(parsedMs + 9 * 3600000);
+          return `${jst.getUTCFullYear()}-${String(jst.getUTCMonth() + 1).padStart(2, '0')}-${String(jst.getUTCDate()).padStart(2, '0')}T${String(jst.getUTCHours()).padStart(2, '0')}:${String(jst.getUTCMinutes()).padStart(2, '0')}+09:00`;
+        }
+        return null;
+      }
+
+      function importIcsString(rawText, options = {}) {
+        const recentOnly = options.recentOnly !== false;
         createAutoBackup('ics_import');
         const unfolded = rawText.replace(/\r?\n[ \t]/g, '');
         const blocks = unfolded.split('BEGIN:VEVENT').slice(1);
-        let imported = 0;
+        const today = nowJstParts().dateStr;
+        const minDate = addDaysStr(today, -30);
+        const maxDate = addDaysStr(today, 180);
+
+        let added = 0, updated = 0, skipped = 0;
 
         const parseIcsDt = val => {
           const clean = val.trim();
           const m = clean.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?/);
           if (!m) return null;
+          const isAllDay = m[4] === undefined;
           if (m[7] === 'Z') {
             const utcMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
             const jst = new Date(utcMs + 9 * 3600000);
-            return `${jst.getUTCFullYear()}-${String(jst.getUTCMonth() + 1).padStart(2, '0')}-${String(jst.getUTCDate()).padStart(2, '0')}T${String(jst.getUTCHours()).padStart(2, '0')}:${String(jst.getUTCMinutes()).padStart(2, '0')}+09:00`;
+            return {
+              iso: `${jst.getUTCFullYear()}-${String(jst.getUTCMonth() + 1).padStart(2, '0')}-${String(jst.getUTCDate()).padStart(2, '0')}T${String(jst.getUTCHours()).padStart(2, '0')}:${String(jst.getUTCMinutes()).padStart(2, '0')}+09:00`,
+              allDay: false,
+            };
           }
           const hh = m[4] || '09';
           const mm = m[5] || '00';
-          return `${m[1]}-${m[2]}-${m[3]}T${hh}:${mm}+09:00`;
+          return { iso: `${m[1]}-${m[2]}-${m[3]}T${hh}:${mm}+09:00`, allDay: isAllDay };
         };
 
         blocks.forEach(blk => {
@@ -1498,40 +1630,182 @@
             const m = body.match(rx);
             return m ? m[1].trim() : '';
           };
-          const summary = getField('SUMMARY');
+          const summary = unescIcsText(getField('SUMMARY'));
           const dtStartRaw = getField('DTSTART');
           const dtEndRaw = getField('DTEND');
+          const rrule = getField('RRULE');
           if (!summary || !dtStartRaw) return;
-          const startIso = parseIcsDt(dtStartRaw);
-          if (!startIso) return;
-          const endIso = (dtEndRaw && parseIcsDt(dtEndRaw)) || shiftIsoMinutes(startIso, 60);
-          const extUid = getField('UID') || uid('ics');
-          const sub = detectCircleSub(summary);
-          let cat = 'その他', subcat = null;
-          if (sub || summary.includes('サークル') || summary.includes('MTG')) { cat = 'サークル'; subcat = sub || 'その他'; }
-          else if (summary.includes('授業') || summary.includes('講義')) cat = '大学授業';
-          else if (summary.includes('バイト') || summary.includes('シフト')) cat = 'バイト';
-          else if (summary.includes('締切')) cat = '締め切り';
+          const sParsed = parseIcsDt(dtStartRaw);
+          if (!sParsed) return;
 
-          const existingIdx = state.schedules.findIndex(s => s.external_uid === extUid);
-          const rec = {
-            id: existingIdx >= 0 ? state.schedules[existingIdx].id : nextId(),
-            title: summary,
-            category: cat,
-            subcategory: subcat,
+          let endIso = (dtEndRaw && parseIcsDt(dtEndRaw)?.iso) || shiftIsoMinutes(sParsed.iso, sParsed.allDay ? 600 : 60);
+          if (sParsed.allDay && dtEndRaw) {
+            // ICS all-day DTEND is exclusive next day
+            const eDate = endIso.slice(0, 10);
+            const sDate = sParsed.iso.slice(0, 10);
+            if (eDate > sDate) {
+              endIso = `${addDaysStr(eDate, -1)}T23:59+09:00`;
+            }
+          }
+          const durationMin = Math.max(30, Math.round((new Date(endIso) - new Date(sParsed.iso)) / 60000));
+          const baseUid = getField('UID') || uid('ics');
+          const location = unescIcsText(getField('LOCATION'));
+          const notes = unescIcsText(getField('DESCRIPTION'));
+
+          const occurrences = [];
+          if (rrule && /FREQ=(WEEKLY|DAILY)/.test(rrule)) {
+            const freq = rrule.includes('FREQ=DAILY') ? 'DAILY' : 'WEEKLY';
+            const intM = rrule.match(/INTERVAL=(\d+)/);
+            const interval = intM ? Math.max(1, Number(intM[1])) : 1;
+            const cntM = rrule.match(/COUNT=(\d+)/);
+            const maxCnt = cntM ? Number(cntM[1]) : 500;
+            const untilM = rrule.match(/UNTIL=(\d{8})/);
+            const untilDate = untilM ? `${untilM[1].slice(0, 4)}-${untilM[1].slice(4, 6)}-${untilM[1].slice(6, 8)}` : maxDate;
+            const stopDate = untilDate < maxDate ? untilDate : maxDate;
+            const stepDays = (freq === 'WEEKLY' ? 7 : 1) * interval;
+            const timePart = sParsed.iso.slice(11, 16);
+
+            let curDate = sParsed.iso.slice(0, 10);
+            let occCount = 0;
+            // Fast-forward old recurring series closer to minDate
+            if (curDate < minDate) {
+              const diffDays = Math.floor((new Date(minDate) - new Date(curDate)) / 86400000);
+              const jumps = Math.floor(diffDays / stepDays);
+              if (jumps > 0) {
+                curDate = addDaysStr(curDate, jumps * stepDays);
+                occCount += jumps;
+              }
+            }
+            while (curDate <= stopDate && occCount < maxCnt && occurrences.length < 40) {
+              if (curDate >= minDate) {
+                const occStart = `${curDate}T${timePart}+09:00`;
+                occurrences.push({
+                  start_at: occStart,
+                  end_at: shiftIsoMinutes(occStart, durationMin),
+                  external_uid: `${baseUid}_${curDate}`,
+                });
+              }
+              curDate = addDaysStr(curDate, stepDays);
+              occCount++;
+            }
+          } else {
+            const dPart = sParsed.iso.slice(0, 10);
+            if (!recentOnly || (dPart >= minDate && dPart <= maxDate)) {
+              occurrences.push({ start_at: sParsed.iso, end_at: endIso, external_uid: baseUid });
+            } else {
+              skipped++;
+            }
+          }
+
+          occurrences.forEach(occ => {
+            const res = upsertImportedEvent({
+              title: summary,
+              start_at: occ.start_at,
+              end_at: occ.end_at,
+              location,
+              notes,
+              source: 'ics_import',
+              external_uid: occ.external_uid,
+            });
+            if (res === 'added') added++;
+            else updated++;
+          });
+        });
+
+        buildDaySchedule(ui.selectedDate, true);
+        saveState(state);
+        return { added, updated, skipped, total: added + updated };
+      }
+
+      function importIphoneShortcutPayload(rawText) {
+        const trimmed = (rawText || '').trim();
+        if (!trimmed) return { added: 0, updated: 0, skipped: 0, total: 0 };
+
+        // 1) Raw .ics pasted directly
+        if (trimmed.includes('BEGIN:VEVENT')) {
+          return importIcsString(trimmed, { recentOnly: true });
+        }
+
+        createAutoBackup('iphone_shortcut_import');
+        let added = 0, updated = 0, skipped = 0;
+
+        // 2) JSON array of events
+        if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(trimmed);
+            const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.events) ? parsed.events : [parsed]);
+            arr.forEach(ev => {
+              const title = String(ev.title || ev.summary || ev.name || '').trim();
+              const startIso = parseFlexibleDateTime(ev.start || ev.start_at || ev.startDate);
+              if (!title || !startIso) { skipped++; return; }
+              const endIso = parseFlexibleDateTime(ev.end || ev.end_at || ev.endDate) || shiftIsoMinutes(startIso, 60);
+              const res = upsertImportedEvent({
+                title,
+                start_at: startIso,
+                end_at: endIso,
+                location: ev.location || '',
+                notes: ev.notes || ev.description || '',
+                source: 'iphone_shortcut',
+                external_uid: ev.uid || ev.external_uid || null,
+              });
+              if (res === 'added') added++;
+              else updated++;
+            });
+            buildDaySchedule(ui.selectedDate, true);
+            saveState(state);
+            return { added, updated, skipped, total: added + updated };
+          } catch {
+            // fall through to line-by-line parser
+          }
+        }
+
+        // 3) Pipe or Tab separated lines: start|end|title|location|notes
+        const lines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        lines.forEach(line => {
+          const sep = line.includes('|') ? '|' : (line.includes('\t') ? '\t' : null);
+          if (!sep) { skipped++; return; }
+          const cols = line.split(sep).map(c => c.trim());
+          if (cols.length < 3) { skipped++; return; }
+          const startIso = parseFlexibleDateTime(cols[0]);
+          const endIso = parseFlexibleDateTime(cols[1]) || (startIso ? shiftIsoMinutes(startIso, 60) : null);
+          const title = cols[2];
+          const location = cols[3] || '';
+          const notes = cols[4] || '';
+          if (!title || !startIso) { skipped++; return; }
+          const res = upsertImportedEvent({
+            title,
             start_at: startIso,
             end_at: endIso,
-            location: getField('LOCATION'),
-            notes: getField('DESCRIPTION').replace(/\\n/g, '\n'),
-            source: 'ics_import',
-            external_uid: extUid,
-          };
-          if (existingIdx >= 0) state.schedules[existingIdx] = rec;
-          else state.schedules.push(rec);
-          imported++;
+            location,
+            notes,
+            source: 'iphone_shortcut',
+          });
+          if (res === 'added') added++;
+          else updated++;
         });
+
+        buildDaySchedule(ui.selectedDate, true);
         saveState(state);
-        return imported;
+        return { added, updated, skipped, total: added + updated };
+      }
+
+      function checkHashAutoImport() {
+        try {
+          const hash = window.location.hash || '';
+          if (hash.startsWith('#iphone-import=')) {
+            const encoded = hash.slice('#iphone-import='.length);
+            const decoded = decodeURIComponent(encoded);
+            const res = importIphoneShortcutPayload(decoded);
+            if (window.history && window.history.replaceState) {
+              window.history.replaceState(null, '', window.location.pathname + window.location.search);
+            }
+            if (res.total > 0) {
+              showToast(`📱 iPhoneカレンダーから ${res.total} 件取り込みました（新規 ${res.added} / 更新 ${res.updated}）`);
+            }
+          }
+        } catch (e) {
+          console.warn('Hash import failed:', e);
+        }
       }
 
       function downloadBlob(filename, content, mime) {
@@ -1568,6 +1842,8 @@
         editingCell: null,
         viewingTerm: getActiveTerm(),
         showAddSched: false,
+        showIphoneSync: false,
+        exportIncludeTimetable: true,
         notifySlot: 'morning',
       };
 
@@ -2048,11 +2324,70 @@
                 <p>クオーター・学期ごとのシート切替（現在適用中：<strong>${esc(activeTerm)}</strong>）と週間スケジュール統合ビュー</p>
               </div>
               <div class="row">
-                <button class="btn" id="btn-ics-import">📥 .ics 取込</button>
-                <button class="btn" id="btn-ics-export">📤 .ics 書き出し (iPhone用)</button>
+                <button class="btn" id="btn-toggle-iphone-sync">📱 iPhoneカレンダー同期</button>
                 <button class="btn btn-primary" id="btn-toggle-add-sched">＋ 予定を追加</button>
               </div>
             </header>
+
+            ${ui.showIphoneSync ? `
+              <section class="panel" style="border-color:var(--primary,#2155cd);">
+                <div class="panel-head">
+                  <h2 class="panel-title">📱 iPhone カレンダー同期（オフライン・サーバー不要）</h2>
+                  <button type="button" class="btn btn-sm" id="btn-close-iphone-sync">閉じる</button>
+                </div>
+
+                <div class="two-col-eq">
+                  <!-- Left: iPhone -> Planner Hub -->
+                  <div class="stack-sm">
+                    <div style="font-weight:700; font-size:13px;">① 今 iPhone に入っている予定を取り込む</div>
+                    <div class="row">
+                      <button type="button" class="btn btn-sm btn-primary" id="btn-ics-import">📥 .ics ファイルから取込</button>
+                      <span class="muted">Mac/iCloudの .ics（毎週の繰り返し予定も自動展開）</span>
+                    </div>
+
+                    <div style="margin-top:6px;">
+                      <label class="lbl">iPhone「ショートカット」からコピーした予定を貼り付け（または .ics テキスト）</label>
+                      <textarea class="textarea mono" id="iphone-paste-input" rows="4" style="font-size:12px;" placeholder="例：2026-12-25 18:00|2026-12-25 20:00|TRPミーティング|学生会館"></textarea>
+                      <div class="row between" style="margin-top:6px;">
+                        <span class="muted">重複する予定は自動で統合・更新されます</span>
+                        <button type="button" class="btn btn-sm btn-primary" id="btn-iphone-paste-import">貼り付けた予定を取り込む</button>
+                      </div>
+                    </div>
+
+                    <details style="background:var(--background,#f6f5f1); padding:9px 11px; border-radius:8px; font-size:12px;">
+                      <summary style="cursor:pointer; font-weight:600;">📖 iPhone単体で1タップ取込する「ショートカット」作り方（1分で完了）</summary>
+                      <ol style="margin:8px 0 4px; padding-left:18px; line-height:1.7;">
+                        <li>iPhone標準の <strong>「ショートカット」</strong> アプリを開き「＋」で新規作成</li>
+                        <li>アクション追加：<strong>「カレンダーイベントを検索」</strong> → 開始日が <strong>次の 60 日間</strong>（お好みで変更可）</li>
+                        <li>アクション追加：<strong>「それぞれを繰り返す（カレンダーイベント）」</strong> の中に <strong>「テキスト」</strong> を入れ、変数で<br><code class="mono">開始日|終了日|タイトル|場所</code> と入力（日付フォーマットは「ISO 8601」推奨）</li>
+                        <li>繰り返しの外に <strong>「テキストを結合（改行）」</strong> → <strong>「クリップボードにコピー」</strong> を追加！<br>※さらに最後に <strong>「URLエンコード」→「URLを開く：<code class="mono">${esc(location.origin + location.pathname)}#iphone-import=[URLエンコード済みテキスト]</code>」</strong> を入れると、ショートカット1タップで自動取込まで完了します！</li>
+                      </ol>
+                    </details>
+                  </div>
+
+                  <!-- Right: Planner Hub -> iPhone -->
+                  <div class="stack-sm">
+                    <div style="font-weight:700; font-size:13px;">② このアプリの予定・締切・時間割を iPhone カレンダーへ入れる</div>
+                    <div class="muted">
+                      書き出した <code class="mono">.ics</code> ファイルを iPhone の Safari でタップするだけで、iOS標準カレンダーに「すべてを追加」できます（Asia/Tokyo VTIMEZONE付き・時差ズレなし）。
+                    </div>
+                    <label class="row" style="font-size:13px; cursor:pointer; margin-top:4px;">
+                      <input type="checkbox" id="chk-export-tt" ${ui.exportIncludeTimetable ? 'checked' : ''} />
+                      現在の時間割シート（<strong>${esc(activeTerm)}</strong>）も毎週の繰り返し予定として含める
+                    </label>
+                    <div class="row" style="margin-top:6px;">
+                      <button type="button" class="btn btn-primary" id="btn-ics-export">📤 iPhone用 .ics を書き出す</button>
+                    </div>
+                    <div style="margin-top:8px; padding:10px; border-radius:8px; background:var(--background,#f6f5f1); font-size:12px;">
+                      <div><strong>書き出される内容：</strong></div>
+                      <div>・登録済みスケジュール：<strong>${state.schedules.length} 件</strong>（1時間前通知付き）</div>
+                      <div>・未完了タスク締切：<strong>${state.tasks.filter(t => t.status !== '完了' && t.due_at).length} 件</strong>（24時間前通知付き）</div>
+                      <div>・大学時間割（${esc(activeTerm)}）：<strong>${activeSlots.length} コマ</strong>（20分前通知・10週分）</div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            ` : ''}
 
             ${ui.showAddSched ? `
               <form class="panel" id="add-sched-form">
@@ -2757,10 +3092,35 @@
           };
         });
 
+        const toggleIphoneSync = document.getElementById('btn-toggle-iphone-sync');
+        if (toggleIphoneSync) toggleIphoneSync.onclick = () => { ui.showIphoneSync = !ui.showIphoneSync; render(); };
+        const closeIphoneSync = document.getElementById('btn-close-iphone-sync');
+        if (closeIphoneSync) closeIphoneSync.onclick = () => { ui.showIphoneSync = false; render(); };
+
+        const chkExpTt = document.getElementById('chk-export-tt');
+        if (chkExpTt) chkExpTt.onchange = e => { ui.exportIncludeTimetable = Boolean(e.target.checked); };
+
+        const iphonePasteBtn = document.getElementById('btn-iphone-paste-import');
+        if (iphonePasteBtn) iphonePasteBtn.onclick = () => {
+          const val = document.getElementById('iphone-paste-input')?.value || '';
+          if (!val.trim()) return showToast('予定テキストを貼り付けてください');
+          const res = importIphoneShortcutPayload(val);
+          if (res.total === 0) {
+            showToast('取り込める予定が見つかりませんでした（開始日時|終了日時|タイトル 形式で貼り付けてください）');
+            return;
+          }
+          showToast(`📱 ${res.total} 件取り込みました（新規 ${res.added} / 更新 ${res.updated}）`);
+          render();
+        };
+
         const icsExp = document.getElementById('btn-ics-export');
         if (icsExp) icsExp.onclick = () => {
-          downloadBlob(`planner-hub-${nowJstParts().dateStr}.ics`, exportIcsString(), 'text/calendar;charset=utf-8');
-          showToast('.ics ファイルを書き出しました（iPhoneカレンダーへそのまま追加可能）');
+          const ics = exportIcsString({
+            includeDeadlines: true,
+            includeTimetable: ui.exportIncludeTimetable,
+          });
+          downloadBlob(`planner-hub-${nowJstParts().dateStr}.ics`, ics, 'text/calendar;charset=utf-8');
+          showToast('.ics を書き出しました（iPhoneで開くと標準カレンダーへ一括追加できます）');
         };
         const icsImp = document.getElementById('btn-ics-import');
         if (icsImp) icsImp.onclick = () => document.getElementById('ics-upload-input').click();
@@ -2913,9 +3273,9 @@
         const file = e.target.files?.[0];
         if (!file) return;
         const text = await file.text();
-        const count = importIcsString(text);
+        const res = importIcsString(text, { recentOnly: true });
         e.target.value = '';
-        showToast(`.ics から ${count} 件の予定を取り込みました`);
+        showToast(`.ics から ${res.total} 件取り込みました（新規 ${res.added} / 更新 ${res.updated}${res.skipped ? ` / 範囲外スキップ ${res.skipped}` : ''}）`);
         render();
       };
 
@@ -2941,8 +3301,10 @@
 
       window.addEventListener('online', updateMetaBar);
       window.addEventListener('offline', updateMetaBar);
+      window.addEventListener('hashchange', () => { checkHashAutoImport(); render(); });
       setInterval(updateMetaBar, 30000);
 
+      checkHashAutoImport();
       render();
     })();
   </script>
