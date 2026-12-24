@@ -1572,20 +1572,25 @@
       function parseFlexibleDateTime(rawVal) {
         if (!rawVal) return null;
         const s = String(rawVal).trim();
-        // ISO 8601: 2026-12-25T18:00:00+09:00 or 2026-12-25 18:00
-        let m = s.match(/^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?:[T\s]+(\d{1,2}):(\d{2})(?::\d{2})?(Z|[+-]\d{2}:?\d{2})?)?/);
+        // Japanese / ISO / Slash date with optional 午前/午後 or AM/PM:
+        // e.g. "2026/12/25 午後6:30", "2026年12月25日 18:00", "2026-12-25T18:00:00+09:00", "2026-12-25"
+        const m = s.match(
+          /^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?:[T\s]+(?:(午前|午後|AM|PM)\s*)?(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*(AM|PM))?(Z|[+-]\d{2}:?\d{2})?)?/i
+        );
         if (m) {
           const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
-          const hh = m[4] !== undefined ? Number(m[4]) : 9;
-          const mm = m[5] !== undefined ? Number(m[5]) : 0;
-          if (m[6] === 'Z') {
+          let hh = m[5] !== undefined ? Number(m[5]) : 9;
+          const mm = m[6] !== undefined ? Number(m[6]) : 0;
+          const ampm = (m[4] || m[7] || '').toUpperCase();
+          if ((ampm === '午後' || ampm === 'PM') && hh < 12) hh += 12;
+          if ((ampm === '午前' || ampm === 'AM') && hh === 12) hh = 0;
+          if (m[8] === 'Z') {
             const utcMs = Date.UTC(y, mo - 1, d, hh, mm);
             const jst = new Date(utcMs + 9 * 3600000);
             return `${jst.getUTCFullYear()}-${String(jst.getUTCMonth() + 1).padStart(2, '0')}-${String(jst.getUTCDate()).padStart(2, '0')}T${String(jst.getUTCHours()).padStart(2, '0')}:${String(jst.getUTCMinutes()).padStart(2, '0')}+09:00`;
           }
           return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}+09:00`;
         }
-        // Try native Date parse fallback (e.g. Apple Shortcuts localized strings)
         const parsedMs = Date.parse(s);
         if (!Number.isNaN(parsedMs)) {
           const jst = new Date(parsedMs + 9 * 3600000);
@@ -1640,7 +1645,6 @@
 
           let endIso = (dtEndRaw && parseIcsDt(dtEndRaw)?.iso) || shiftIsoMinutes(sParsed.iso, sParsed.allDay ? 600 : 60);
           if (sParsed.allDay && dtEndRaw) {
-            // ICS all-day DTEND is exclusive next day
             const eDate = endIso.slice(0, 10);
             const sDate = sParsed.iso.slice(0, 10);
             if (eDate > sDate) {
@@ -1667,7 +1671,6 @@
 
             let curDate = sParsed.iso.slice(0, 10);
             let occCount = 0;
-            // Fast-forward old recurring series closer to minDate
             if (curDate < minDate) {
               const diffDays = Math.floor((new Date(minDate) - new Date(curDate)) / 86400000);
               const jumps = Math.floor(diffDays / stepDays);
@@ -1717,19 +1720,12 @@
         return { added, updated, skipped, total: added + updated };
       }
 
-      function importIphoneShortcutPayload(rawText) {
+      function parseShortcutEvents(rawText) {
         const trimmed = (rawText || '').trim();
-        if (!trimmed) return { added: 0, updated: 0, skipped: 0, total: 0 };
+        const events = [];
+        let skipped = 0;
+        if (!trimmed) return { events, skipped };
 
-        // 1) Raw .ics pasted directly
-        if (trimmed.includes('BEGIN:VEVENT')) {
-          return importIcsString(trimmed, { recentOnly: true });
-        }
-
-        createAutoBackup('iphone_shortcut_import');
-        let added = 0, updated = 0, skipped = 0;
-
-        // 2) JSON array of events
         if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
           try {
             const parsed = JSON.parse(trimmed);
@@ -1739,27 +1735,21 @@
               const startIso = parseFlexibleDateTime(ev.start || ev.start_at || ev.startDate);
               if (!title || !startIso) { skipped++; return; }
               const endIso = parseFlexibleDateTime(ev.end || ev.end_at || ev.endDate) || shiftIsoMinutes(startIso, 60);
-              const res = upsertImportedEvent({
+              events.push({
                 title,
                 start_at: startIso,
                 end_at: endIso,
-                location: ev.location || '',
-                notes: ev.notes || ev.description || '',
-                source: 'iphone_shortcut',
+                location: String(ev.location || '').trim(),
+                notes: String(ev.notes || ev.description || '').trim(),
                 external_uid: ev.uid || ev.external_uid || null,
               });
-              if (res === 'added') added++;
-              else updated++;
             });
-            buildDaySchedule(ui.selectedDate, true);
-            saveState(state);
-            return { added, updated, skipped, total: added + updated };
+            return { events, skipped };
           } catch {
-            // fall through to line-by-line parser
+            // fall through to line parser
           }
         }
 
-        // 3) Pipe or Tab separated lines: start|end|title|location|notes
         const lines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
         lines.forEach(line => {
           const sep = line.includes('|') ? '|' : (line.includes('\t') ? '\t' : null);
@@ -1769,39 +1759,103 @@
           const startIso = parseFlexibleDateTime(cols[0]);
           const endIso = parseFlexibleDateTime(cols[1]) || (startIso ? shiftIsoMinutes(startIso, 60) : null);
           const title = cols[2];
-          const location = cols[3] || '';
-          const notes = cols[4] || '';
           if (!title || !startIso) { skipped++; return; }
-          const res = upsertImportedEvent({
+          events.push({
             title,
             start_at: startIso,
             end_at: endIso,
-            location,
-            notes,
-            source: 'iphone_shortcut',
+            location: cols[3] || '',
+            notes: cols[4] || '',
+            external_uid: null,
           });
+        });
+        return { events, skipped };
+      }
+
+      function importIphoneShortcutPayload(rawText, options = {}) {
+        const trimmed = (rawText || '').trim();
+        if (!trimmed && !options.replaceWindow) return { added: 0, updated: 0, removed: 0, skipped: 0, total: 0, unchanged: true };
+
+        if (trimmed.includes('BEGIN:VEVENT')) {
+          return { ...importIcsString(trimmed, { recentOnly: true }), removed: 0, unchanged: false };
+        }
+
+        const { events, skipped } = parseShortcutEvents(trimmed);
+        const today = nowJstParts().dateStr;
+
+        if (options.replaceWindow) {
+          // Full mirror sync for source === 'iphone_shortcut' from today onward (handles add, edit, AND delete!)
+          const sigOf = list =>
+            list
+              .map(e => `${e.start_at}|${e.end_at}|${e.title}|${e.location || ''}|${e.notes || ''}`)
+              .sort()
+              .join('\n');
+
+          const existingUpcoming = state.schedules.filter(
+            s => s.source === 'iphone_shortcut' && (s.start_at || '').slice(0, 10) >= today
+          );
+          const incomingUpcoming = events.filter(e => e.start_at.slice(0, 10) >= today);
+
+          if (sigOf(existingUpcoming) === sigOf(incomingUpcoming)) {
+            state.settings.last_iphone_sync = { at: nowJstParts().iso, count: incomingUpcoming.length };
+            saveState(state);
+            return { added: 0, updated: 0, removed: 0, skipped, total: incomingUpcoming.length, unchanged: true };
+          }
+
+          createAutoBackup('iphone_auto_sync');
+          const oldKeys = new Set(existingUpcoming.map(e => `${e.start_at}|${e.title}`));
+          const newKeys = new Set(incomingUpcoming.map(e => `${e.start_at}|${e.title}`));
+          let added = 0, updated = 0, removed = 0;
+          existingUpcoming.forEach(e => { if (!newKeys.has(`${e.start_at}|${e.title}`)) removed++; });
+          incomingUpcoming.forEach(e => { if (oldKeys.has(`${e.start_at}|${e.title}`)) updated++; else added++; });
+
+          // Keep all non-iphone_shortcut schedules + past iphone_shortcut history
+          state.schedules = state.schedules.filter(
+            s => !(s.source === 'iphone_shortcut' && (s.start_at || '').slice(0, 10) >= today)
+          );
+          incomingUpcoming.forEach(ev => {
+            upsertImportedEvent({ ...ev, source: 'iphone_shortcut' });
+          });
+
+          state.settings.last_iphone_sync = { at: nowJstParts().iso, count: incomingUpcoming.length };
+          buildDaySchedule(ui.selectedDate, true);
+          saveState(state);
+          return { added, updated, removed, skipped, total: incomingUpcoming.length, unchanged: false };
+        }
+
+        if (events.length === 0) return { added: 0, updated: 0, removed: 0, skipped, total: 0, unchanged: true };
+        createAutoBackup('iphone_shortcut_import');
+        let added = 0, updated = 0;
+        events.forEach(ev => {
+          const res = upsertImportedEvent({ ...ev, source: 'iphone_shortcut' });
           if (res === 'added') added++;
           else updated++;
         });
-
+        state.settings.last_iphone_sync = { at: nowJstParts().iso, count: events.length };
         buildDaySchedule(ui.selectedDate, true);
         saveState(state);
-        return { added, updated, skipped, total: added + updated };
+        return { added, updated, removed: 0, skipped, total: added + updated, unchanged: false };
       }
 
       function checkHashAutoImport() {
         try {
           const hash = window.location.hash || '';
-          if (hash.startsWith('#iphone-import=')) {
-            const encoded = hash.slice('#iphone-import='.length);
-            const decoded = decodeURIComponent(encoded);
-            const res = importIphoneShortcutPayload(decoded);
-            if (window.history && window.history.replaceState) {
-              window.history.replaceState(null, '', window.location.pathname + window.location.search);
-            }
-            if (res.total > 0) {
-              showToast(`📱 iPhoneカレンダーから ${res.total} 件取り込みました（新規 ${res.added} / 更新 ${res.updated}）`);
-            }
+          const isSync = hash.startsWith('#iphone-sync=');
+          const isImport = hash.startsWith('#iphone-import=');
+          if (!isSync && !isImport) return;
+
+          const encoded = hash.slice(isSync ? '#iphone-sync='.length : '#iphone-import='.length);
+          const decoded = decodeURIComponent(encoded);
+          const res = importIphoneShortcutPayload(decoded, { replaceWindow: isSync });
+
+          if (window.history && window.history.replaceState) {
+            window.history.replaceState(null, '', window.location.pathname + window.location.search);
+          }
+          if (res.unchanged) {
+            showToast(`📱 iPhoneカレンダーは最新です（変更なし・${res.total}件）`);
+          } else {
+            const delPart = res.removed ? ` / 削除 ${res.removed}` : '';
+            showToast(`📱 iPhone自動同期完了：${res.total}件（新規 ${res.added} / 更新 ${res.updated}${delPart}）`);
           }
         } catch (e) {
           console.warn('Hash import failed:', e);
@@ -2332,37 +2386,43 @@
             ${ui.showIphoneSync ? `
               <section class="panel" style="border-color:var(--primary,#2155cd);">
                 <div class="panel-head">
-                  <h2 class="panel-title">📱 iPhone カレンダー同期（オフライン・サーバー不要）</h2>
+                  <div class="row">
+                    <h2 class="panel-title">📱 iPhone カレンダー自動同期（オフライン・サーバー不要）</h2>
+                    ${state.settings.last_iphone_sync ? `<span class="badge b-ok">最終同期: ${esc(state.settings.last_iphone_sync.at.replace('T', ' ').slice(5, 16))} (${state.settings.last_iphone_sync.count}件)</span>` : ''}
+                  </div>
                   <button type="button" class="btn btn-sm" id="btn-close-iphone-sync">閉じる</button>
                 </div>
 
                 <div class="two-col-eq">
                   <!-- Left: iPhone -> Planner Hub -->
                   <div class="stack-sm">
-                    <div style="font-weight:700; font-size:13px;">① 今 iPhone に入っている予定を取り込む</div>
+                    <div style="font-weight:700; font-size:13px;">① iPhoneカレンダー更新を自動反映（追加・変更・削除すべて対応）</div>
                     <div class="row">
-                      <button type="button" class="btn btn-sm btn-primary" id="btn-ics-import">📥 .ics ファイルから取込</button>
-                      <span class="muted">Mac/iCloudの .ics（毎週の繰り返し予定も自動展開）</span>
+                      <button type="button" class="btn btn-sm btn-primary" id="btn-copy-auto-url">🔗 オートメーション用URLをコピー</button>
+                      <button type="button" class="btn btn-sm" id="btn-ics-import">📥 .ics ファイルから取込</button>
                     </div>
 
-                    <div style="margin-top:6px;">
-                      <label class="lbl">iPhone「ショートカット」からコピーした予定を貼り付け（または .ics テキスト）</label>
-                      <textarea class="textarea mono" id="iphone-paste-input" rows="4" style="font-size:12px;" placeholder="例：2026-12-25 18:00|2026-12-25 20:00|TRPミーティング|学生会館"></textarea>
+                    <details open style="background:var(--background,#f6f5f1); padding:10px 12px; border-radius:8px; font-size:12px;">
+                      <summary style="cursor:pointer; font-weight:700;">⚡ 「カレンダーを閉じたとき自動更新」設定手順（初回1分だけ）</summary>
+                      <ol style="margin:8px 0 4px; padding-left:18px; line-height:1.7;">
+                        <li>iPhone標準 <strong>「ショートカット」</strong> アプリ → 下の <strong>「オートメーション」→「＋」</strong></li>
+                        <li><strong>「アプリ」→「カレンダー」</strong> を選び、<strong>「閉じたとき」＋「すぐに実行」</strong> にして「次へ」→「新規の空のオートメーション」</li>
+                        <li><strong>「カレンダーイベントを検索」</strong> を追加 → フィルタ：<strong>開始日 が 次の 60 日間</strong>（お好みで変更可）</li>
+                        <li><strong>「それぞれを繰り返す（カレンダーイベント）」</strong> を追加し、中に <strong>「テキスト」</strong> を入れて変数を並べる：<br>
+                          <code class="mono">開始日|終了日|タイトル|場所</code>（※午前/午後表記もそのまま対応！）</li>
+                        <li>「繰り返しの終了」の下に <strong>「テキストを結合（改行）」→「URLエンコード」→「URLを開く」</strong> を追加し、上のボタンでコピーしたURLの末尾へ <strong>URLエンコード済みテキスト</strong> をつなげれば完成！</li>
+                      </ol>
+                      <div class="muted">※ URLの <code class="mono">#iphone-sync=</code> を使うため、追加・変更だけでなく<strong>iPhone側で消した予定も自動で消え</strong>、変更がないときは何もしません（データもGitHub側には一切送信されません）。</div>
+                    </details>
+
+                    <div style="margin-top:4px;">
+                      <label class="lbl">手動貼り付け取込（予定が多い場合のバックアップ用）</label>
+                      <textarea class="textarea mono" id="iphone-paste-input" rows="3" style="font-size:12px;" placeholder="例：2026/12/25 午後6:00|2026/12/25 午後8:00|TRPミーティング|学生会館"></textarea>
                       <div class="row between" style="margin-top:6px;">
-                        <span class="muted">重複する予定は自動で統合・更新されます</span>
-                        <button type="button" class="btn btn-sm btn-primary" id="btn-iphone-paste-import">貼り付けた予定を取り込む</button>
+                        <span class="muted">パイプ区切り / .ics / JSON に対応</span>
+                        <button type="button" class="btn btn-sm" id="btn-iphone-paste-import">貼り付けた予定を取り込む</button>
                       </div>
                     </div>
-
-                    <details style="background:var(--background,#f6f5f1); padding:9px 11px; border-radius:8px; font-size:12px;">
-                      <summary style="cursor:pointer; font-weight:600;">📖 iPhone単体で1タップ取込する「ショートカット」作り方（1分で完了）</summary>
-                      <ol style="margin:8px 0 4px; padding-left:18px; line-height:1.7;">
-                        <li>iPhone標準の <strong>「ショートカット」</strong> アプリを開き「＋」で新規作成</li>
-                        <li>アクション追加：<strong>「カレンダーイベントを検索」</strong> → 開始日が <strong>次の 60 日間</strong>（お好みで変更可）</li>
-                        <li>アクション追加：<strong>「それぞれを繰り返す（カレンダーイベント）」</strong> の中に <strong>「テキスト」</strong> を入れ、変数で<br><code class="mono">開始日|終了日|タイトル|場所</code> と入力（日付フォーマットは「ISO 8601」推奨）</li>
-                        <li>繰り返しの外に <strong>「テキストを結合（改行）」</strong> → <strong>「クリップボードにコピー」</strong> を追加！<br>※さらに最後に <strong>「URLエンコード」→「URLを開く：<code class="mono">${esc(location.origin + location.pathname)}#iphone-import=[URLエンコード済みテキスト]</code>」</strong> を入れると、ショートカット1タップで自動取込まで完了します！</li>
-                      </ol>
-                    </details>
                   </div>
 
                   <!-- Right: Planner Hub -> iPhone -->
@@ -3096,6 +3156,17 @@
         if (toggleIphoneSync) toggleIphoneSync.onclick = () => { ui.showIphoneSync = !ui.showIphoneSync; render(); };
         const closeIphoneSync = document.getElementById('btn-close-iphone-sync');
         if (closeIphoneSync) closeIphoneSync.onclick = () => { ui.showIphoneSync = false; render(); };
+
+        const copyAutoUrl = document.getElementById('btn-copy-auto-url');
+        if (copyAutoUrl) copyAutoUrl.onclick = async () => {
+          const syncPrefix = `${location.origin}${location.pathname}#iphone-sync=`;
+          try {
+            await navigator.clipboard.writeText(syncPrefix);
+            showToast('オートメーション用URLをコピーしました！（ショートカットの「URLを開く」に貼り付け）');
+          } catch {
+            prompt('以下のURLをコピーして「URLを開く」に貼り付けてください:', syncPrefix);
+          }
+        };
 
         const chkExpTt = document.getElementById('chk-export-tt');
         if (chkExpTt) chkExpTt.onchange = e => { ui.exportIncludeTimetable = Boolean(e.target.checked); };
