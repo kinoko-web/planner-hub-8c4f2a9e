@@ -12,6 +12,7 @@ data/backups/
 data/exports/
 data/demo/
 data/state/
+data/logs/
 *.sqlite
 *.sqlite3
 

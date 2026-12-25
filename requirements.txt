@@ -1,6 +1,7 @@
 # Core scripts (intake, calendar_sync, planner, notify, notion_sync, discord_poll)
-# run purely on Python 3.12+ standard library with ZERO external dependencies.
+# run purely on Python 3.9+ / 3.12+ standard library with ZERO external dependencies.
 #
-# Optional: install only if you want to run the always-on WebSocket Discord bot
-# (`python3 scripts/discord_bot.py`).
-discord.py>=2.4.0
+# Installed automatically inside `.venv` by `scripts/mac_launchd/install_mac_automation.sh`
+# for real-time always-on Discord 1-line memo intake (`scripts/discord_bot.py`).
+discord.py>=2.3.2,<3.0
+certifi>=2024.2.2

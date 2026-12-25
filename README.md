@@ -162,8 +162,22 @@ python3 scripts/sync_calendar.py --days 14
 
 ---
 
-## 7. 定時実行（`/automation`・`sidecar.json`）の設定
+## 7. 定時実行（Mac `launchd` または `/automation`・`sidecar.json`）の設定
 
+### 方法 A（Mac 運用・おすすめ）：1コマンドで全自動化（定時3回＋リアルタイム Discord Bot）
+Mac のターミナルで以下を実行すると、`.venv` 作成＋`discord.py` 導入＋4つの `launchd` エージェント登録まで一気に完了します：
+
+```bash
+bash scripts/mac_launchd/install_mac_automation.sh
+```
+
+- **毎日 07:30 / 18:00 / 23:00（JST）**: `scripts/run_scheduled_slot.py` を自動実行（カレンダー同期 → 差分取込 → 通知 → Notion同期）
+- **リアルタイム Discord 取り込み Bot**: Mac 起動中は Discord への1行メモ投稿から **1〜2秒で即登録・即返信・即 Notion 反映**（スリープ中の投稿も復帰時に自動キャッチアップ）
+- 稼働確認：`bash scripts/mac_launchd/status_mac_automation.sh`
+- 停止・解除：`bash scripts/mac_launchd/uninstall_mac_automation.sh`
+- （※常駐Botではなく10分おきポーリングにしたい場合は `--poll-only` を付けて実行）
+
+### 方法 B：Antigravity `/automation`（`sidecar.json`）
 リポジトリルートの [sidecar.json](sidecar.json) に、日本時間（`CRON_TZ=Asia/Tokyo`）固定の3つの定時ジョブと最小権限（`agent_permissions`）を定義しています。
 
 | 時刻（JST） | ジョブID | 実行内容 |

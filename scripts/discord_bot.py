@@ -1,84 +1,206 @@
 #!/usr/bin/env python3
 """
-Optional always-on Discord Bot for real-time 1-line memo intake.
-Uses the exact same unified intake pipeline as `scripts/intake.py` and `scripts/discord_poll.py`.
-Requires: `pip install discord.py` (see requirements.txt).
+Always-on Discord Bot for REAL-TIME 1-line memo intake.
+
+Features:
+- Responds within ~1-2 seconds of posting a 1-line memo in DISCORD_INTAKE_CHANNEL_ID
+- Automatically catches up missed messages on startup / Mac wake-from-sleep
+- Shares `data/state/discord_poll_state.json` with `discord_poll.py` to prevent duplicate replies
+- Re-runs backward study plan and pushes updates to Notion DB①/DB② (if Notion is configured)
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 import sys
+import traceback
+from datetime import timedelta
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.core.config import get_env, today_jst
+from scripts.adapters.notion_client import push_daily_plans_to_notion, push_tasks_to_notion
+from scripts.core.config import DATA_DIR, get_env, now_jst, today_jst
 from scripts.core.db import PlannerDB
 from scripts.core.planner import generate_study_plan
 from scripts.intake import intake_memo, resolve_pending_due
 
+STATE_FILE = DATA_DIR / "state" / "discord_poll_state.json"
+
+
+def _is_configured(key: str) -> bool:
+    val = get_env(key)
+    if not val:
+        return False
+    lower = val.lower()
+    return not (lower.startswith("xxxx") or lower.startswith("0000") or "xxxxxxxx" in lower)
+
+
+def _load_last_id() -> int | None:
+    if not STATE_FILE.exists():
+        return None
+    try:
+        raw = json.loads(STATE_FILE.read_text(encoding="utf-8")).get("last_message_id")
+        return int(raw) if raw else None
+    except Exception:
+        return None
+
+
+def _save_last_id(message_id: int) -> None:
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    prev = _load_last_id() or 0
+    if message_id > prev:
+        STATE_FILE.write_text(
+            json.dumps({"last_message_id": str(message_id)}, indent=2),
+            encoding="utf-8",
+        )
+
+
+def _sync_plan_and_notion(db: PlannerDB) -> str:
+    """Regenerate study plan and push to Notion if configured. Returns a short status note."""
+    today = today_jst()
+    generate_study_plan(db, start_date=today)
+    if not (_is_configured("NOTION_API_TOKEN") and _is_configured("NOTION_TASKS_DB_ID")):
+        return ""
+    try:
+        push_tasks_to_notion(db, dry_run=False)
+        if _is_configured("NOTION_DAILY_DB_ID"):
+            push_daily_plans_to_notion(db, today, today + timedelta(days=6), dry_run=False)
+        return "\n🔄 Notion（タスク＆今日のミッション）にも自動反映しました。"
+    except Exception as exc:
+        print(f"[{now_jst().isoformat()}] Notion sync warning: {exc}", flush=True)
+        return "\n⚠️ ローカル登録は完了しましたが、Notion同期は次回定期同期で再試行します。"
+
+
+def _process_text_sync(
+    db: PlannerDB,
+    message_id: str,
+    content: str,
+    ref_content: str | None = None,
+) -> dict[str, object]:
+    """Run deterministic intake + replan + optional Notion push synchronously (for worker thread)."""
+    clarify_match = re.match(r"^(in_[a-f0-9]{10})\s+(.+)$", content)
+    if clarify_match:
+        res = resolve_pending_due(db, clarify_match.group(1), clarify_match.group(2))
+    else:
+        ref_match = re.search(r"(in_[a-f0-9]{10})", ref_content or "")
+        if ref_match:
+            res = resolve_pending_due(db, ref_match.group(1), content)
+        else:
+            res = intake_memo(db, raw_text=content, source="Discord", source_ref=message_id)
+
+    if res.get("status") == "registered":
+        note = _sync_plan_and_notion(db)
+        if note and res.get("reply"):
+            res["reply"] = str(res["reply"]) + note
+    return res
+
 
 def run_bot() -> None:
+    import os
+
+    try:
+        import certifi  # type: ignore[import-not-found]
+
+        os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+    except ImportError:
+        pass
+
     try:
         import discord  # type: ignore[import-not-found]
     except ImportError as exc:
         raise SystemExit(
-            "discord.py is not installed. Run `pip install -r requirements.txt` "
-            "or use the zero-dependency poller `python3 scripts/discord_poll.py`."
+            "discord.py is not installed. Run `bash scripts/mac_launchd/install_mac_automation.sh` "
+            "or `pip install -r requirements.txt`."
         ) from exc
 
     token = get_env("DISCORD_BOT_TOKEN")
     channel_id_str = get_env("DISCORD_INTAKE_CHANNEL_ID")
-    if not token or not channel_id_str:
-        raise SystemExit("DISCORD_BOT_TOKEN and DISCORD_INTAKE_CHANNEL_ID must be set in .env.")
+    if not _is_configured("DISCORD_BOT_TOKEN") or not _is_configured("DISCORD_INTAKE_CHANNEL_ID"):
+        raise SystemExit("DISCORD_BOT_TOKEN and DISCORD_INTAKE_CHANNEL_ID must be configured in .env.")
 
     target_channel_id = int(channel_id_str)
     db = PlannerDB()
+    processing_lock = asyncio.Lock()
 
     intents = discord.Intents.default()
     intents.message_content = True
     client = discord.Client(intents=intents)
 
-    @client.event
-    async def on_ready() -> None:
-        print(f"Discord Intake Bot logged in as {client.user} (watching channel {target_channel_id})")
-
-    @client.event
-    async def on_message(message: "discord.Message") -> None:
+    async def handle_one_message(message: "discord.Message") -> None:
         if message.author.bot or message.channel.id != target_channel_id:
             return
         content = (message.content or "").strip()
         if not content:
+            _save_last_id(message.id)
             return
 
-        # Support resolving ambiguous dates either via `<intake_id> <date>` or replying to the bot prompt
-        clarify_match = re.match(r"^(in_[a-f0-9]{10})\s+(.+)$", content)
-        if clarify_match:
-            res = resolve_pending_due(db, clarify_match.group(1), clarify_match.group(2))
-        else:
-            ref_intake_id = None
+        async with processing_lock:
+            if db.has_processed_source_ref("Discord", str(message.id)):
+                _save_last_id(message.id)
+                return
+
+            ref_content = None
             if message.reference and message.reference.message_id:
                 try:
                     ref_msg = await message.channel.fetch_message(message.reference.message_id)
-                    m = re.search(r"(in_[a-f0-9]{10})", ref_msg.content or "")
-                    if m:
-                        ref_intake_id = m.group(1)
+                    ref_content = ref_msg.content or ""
                 except Exception:
-                    ref_intake_id = None
+                    ref_content = None
 
-            if ref_intake_id:
-                res = resolve_pending_due(db, ref_intake_id, content)
-            else:
-                res = intake_memo(db, raw_text=content, source="Discord", source_ref=str(message.id))
+            try:
+                res = await asyncio.to_thread(
+                    _process_text_sync,
+                    db,
+                    str(message.id),
+                    content,
+                    ref_content,
+                )
+                reply = res.get("reply")
+                if reply and res.get("status") != "already_processed":
+                    await message.reply(str(reply)[:1950], mention_author=False)
+            except Exception:
+                print(f"[{now_jst().isoformat()}] Error handling message {message.id}:", flush=True)
+                traceback.print_exc()
+            finally:
+                _save_last_id(message.id)
 
-        if res.get("status") == "registered":
-            generate_study_plan(db, start_date=today_jst())
+    @client.event
+    async def on_ready() -> None:
+        print(
+            f"[{now_jst().isoformat()}] Discord Real-Time Bot ready as {client.user} "
+            f"(channel={target_channel_id})",
+            flush=True,
+        )
+        # Catch up any messages sent from iPhone while Mac was asleep
+        channel = client.get_channel(target_channel_id)
+        if channel is None:
+            try:
+                channel = await client.fetch_channel(target_channel_id)
+            except Exception as exc:
+                print(f"[{now_jst().isoformat()}] Could not fetch intake channel: {exc}", flush=True)
+                return
 
-        if res.get("reply"):
-            await message.reply(res["reply"], mention_author=False)
+        last_id = _load_last_id()
+        try:
+            kwargs = {"limit": 20, "oldest_first": True}
+            if last_id:
+                kwargs["after"] = discord.Object(id=last_id)
+            missed = [m async for m in channel.history(**kwargs)]  # type: ignore[union-attr]
+            if missed:
+                print(f"[{now_jst().isoformat()}] Catching up {len(missed)} missed message(s)...", flush=True)
+                for m in missed:
+                    await handle_one_message(m)
+        except Exception as exc:
+            print(f"[{now_jst().isoformat()}] Catch-up history skipped: {exc}", flush=True)
+
+    @client.event
+    async def on_message(message: "discord.Message") -> None:
+        await handle_one_message(message)
 
     client.run(token)
 
