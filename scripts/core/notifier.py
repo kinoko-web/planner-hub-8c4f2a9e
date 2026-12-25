@@ -1,0 +1,245 @@
+"""Notification message builders for 07:30 morning, 18:00 evening, and 23:00 night slots."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+from .config import load_schedule_rules
+
+WEEKDAYS_JA = ["月", "火", "水", "木", "金", "土", "日"]
+
+
+def _fmt_date_ja(d: date) -> str:
+    return f"{d.month}/{d.day}({WEEKDAYS_JA[d.weekday()]})"
+
+
+def _format_fixed_rules_line(d: date) -> str:
+    rules = load_schedule_rules()
+    is_weekend = d.weekday() >= 5
+    win = rules["active_windows"]["weekend" if is_weekend else "weekday"]
+    cap = rules["daily_max_pomodoros"]["weekend" if is_weekend else "weekday"]
+    blocks = " / ".join(f"{b['label']} {b['start']}-{b['end']}" for b in rules.get("fixed_blocks", []))
+    return f"稼働枠 {win['start']}-{win['end']}｜固定休憩: {blocks}｜上限 {cap}ポモ"
+
+
+def _truncate_line(text: str, limit: int = 1900) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: limit - 25].rstrip() + "\n…（続きはNotionで確認）"
+
+
+def build_morning_messages(
+    target_date: date,
+    availability: dict[str, Any],
+    missions: list[dict[str, Any]],
+    overload_warnings: list[dict[str, Any]] | None = None,
+) -> dict[str, str]:
+    """Build 07:30 morning start notification for Discord and LINE Messaging API."""
+    date_label = _fmt_date_ja(target_date)
+    busy = availability.get("busy_summary", [])
+    free_slots = availability.get("free_slots", [])
+    avail_pomos = availability.get("available_pomodoros", 0)
+    avail_mins = avail_pomos * 25
+
+    schedule_lines = [
+        f"- {b['time_range']} {b['summary']}" for b in busy
+    ] or ["- 予定なし（終日フリー）"]
+    slot_summary = " / ".join(f"{s['start']}-{s['end']}({s['pomodoros']}ポモ)" for s in free_slots[:4]) or "空き枠なし"
+
+    first_step = next((m for m in missions if m.get("is_first_step")), missions[0] if missions else None)
+
+    mission_lines_discord: list[str] = []
+    mission_lines_line: list[str] = []
+    for idx, m in enumerate(missions, 1):
+        star = "⭐" if m.get("is_first_step") else f"{idx}."
+        sub = f"/{m['subcategory']}" if m.get("subcategory") else ""
+        due = m["due_at"][5:10].replace("-", "/") if m.get("due_at") else "未定"
+        mission_lines_discord.append(
+            f"{star} **{m['task_title']}** `[{m['category']}{sub}]`（締切 {due}）\n"
+            f"   ・配分: **{m['allocated_pomodoros']}ポモ（{m['allocated_minutes']}分）**\n"
+            f"   ・勉強法: {m['study_guide']}"
+        )
+        mission_lines_line.append(
+            f"{star} {m['task_title']}（{m['allocated_pomodoros']}ポモ/{m['allocated_minutes']}分・締切{due}）\n"
+            f"  進め方: {m['study_guide']}"
+        )
+
+    if not mission_lines_discord:
+        mission_lines_discord = ["- 本日の割当ミッションはありません。復習や前倒しタスクを追加できます。"]
+        mission_lines_line = ["・本日の割当ミッションはありません。"]
+
+    first_block_discord = (
+        f"🚀 **まず最初の25分で手をつける1個**\n"
+        f"> **{first_step['task_title']}**（25分×1ポモ）\n"
+        f"> 最初の一手: {first_step['study_guide']}"
+        if first_step
+        else "🚀 **まず最初の25分で手をつける1個**\n> 未完了タスクはありません。ゆっくり過ごしましょう！"
+    )
+    first_block_line = (
+        f"【最初の25分で手をつける1個】\n"
+        f"▶ {first_step['task_title']}\n"
+        f"  {first_step['study_guide']}"
+        if first_step
+        else "【最初の25分で手をつける1個】\n▶ 今日の予定タスクはありません。"
+    )
+
+    warn_lines = [f"⚠️ {w['message']}" for w in (overload_warnings or [])]
+    warn_section = ("\n\n" + "\n".join(warn_lines)) if warn_lines else ""
+
+    discord_msg = (
+        f"☀️ **おはようございます！ {date_label} 朝の作戦会議（07:30）**\n\n"
+        f"📅 **今日の予定（iPhoneカレンダー同期）**\n"
+        + "\n".join(schedule_lines)
+        + f"\n⚙️ 固定ルール: {_format_fixed_rules_line(target_date)}\n"
+        f"⏱️ 本日の作業キャパ: **{avail_pomos}ポモ（{avail_mins}分）**｜空き枠: {slot_summary}\n\n"
+        f"{first_block_discord}\n\n"
+        f"📚 **今日の勉強ミッション**\n"
+        + "\n".join(mission_lines_discord)
+        + warn_section
+    )
+
+    line_msg = (
+        f"☀️ {date_label} 朝の勉強プラン(07:30)\n\n"
+        f"【今日の予定】\n"
+        + "\n".join(schedule_lines)
+        + f"\n作業キャパ: {avail_pomos}ポモ({avail_mins}分)\n"
+        f"空き枠: {slot_summary}\n\n"
+        f"{first_block_line}\n\n"
+        f"【今日のミッション】\n"
+        + "\n".join(mission_lines_line)
+        + warn_section
+    )
+
+    return {"discord": discord_msg, "line": _truncate_line(line_msg)}
+
+
+def build_evening_messages(check_data: dict[str, Any]) -> dict[str, str]:
+    """Build 18:00 evening progress & deadline check notification."""
+    d = date.fromisoformat(check_data["target_date"])
+    date_label = _fmt_date_ja(d)
+    prog = check_data["progress"]
+    urgents = check_data["urgent_tasks"]
+
+    urgent_lines = [
+        f"- 🚨 **{u['title']}**（{u['risk_label']}｜残り {u['remaining_pomodoros']}ポモ＝{u['remaining_minutes']}分）"
+        for u in urgents
+    ] or ["- 48時間以内に迫った危険タスクはありません"]
+
+    urgent_lines_line = [
+        f"・{u['title']}（{u['risk_label']} / 残{u['remaining_pomodoros']}ポモ={u['remaining_minutes']}分）"
+        for u in urgents
+    ] or ["・48時間以内の危険タスクなし"]
+
+    if check_data["needs_adjustment"]:
+        keep_str = "\n".join(f"- 今夜やる: **{k['title']}**（{k['pomodoros']}ポモ＝{k['minutes']}分）" for k in check_data["keep_tonight"]) or "- 今夜は休息優先"
+        defer_str = "\n".join(f"- 明日へ回す案: **{df['title']}**（{df['pomodoros']}ポモ＝{df['minutes']}分）" for df in check_data["defer_to_tomorrow"])
+        adjust_discord = (
+            f"🔄 **今日中に終わりきらないため、明日へ回す調整案**\n"
+            f"（今夜18:00〜22:00の空き枠: {prog['evening_capacity_pomodoros']}ポモ＝{prog['evening_capacity_minutes']}分）\n"
+            f"{keep_str}\n{defer_str}"
+        )
+        keep_line = "\n".join(f"  今夜: {k['title']}({k['pomodoros']}ポモ)" for k in check_data["keep_tonight"]) or "  今夜: 休息優先"
+        defer_line = "\n".join(f"  明日へ: {df['title']}({df['pomodoros']}ポモ)" for df in check_data["defer_to_tomorrow"])
+        adjust_line = f"【明日へ回す調整案】(今夜枠 {prog['evening_capacity_pomodoros']}ポモ)\n{keep_line}\n{defer_line}"
+    else:
+        adjust_discord = (
+            f"✅ **このまま今夜の空き枠（{prog['evening_capacity_pomodoros']}ポモ）で完走できるペースです！**"
+        )
+        adjust_line = f"【調整案】今夜の空き枠({prog['evening_capacity_pomodoros']}ポモ)で完走可能です！"
+
+    discord_msg = (
+        f"🌆 **{date_label} 夕方の進捗＆期限チェック（18:00）**\n\n"
+        f"⚠️ **期限が近い・要注意タスク**\n"
+        + "\n".join(urgent_lines)
+        + f"\n\n📊 **今日の進捗**\n"
+        f"- 完了: **{prog['completed_pomodoros']} / {prog['allocated_pomodoros']}ポモ**\n"
+        f"- 残り: **{prog['remaining_tasks_count']}タスク（あと{prog['remaining_pomodoros']}ポモ＝{prog['remaining_minutes']}分）**\n\n"
+        f"{adjust_discord}"
+    )
+
+    line_msg = (
+        f"🌆 {date_label} 夕方チェック(18:00)\n\n"
+        f"【期限が近いタスク】\n"
+        + "\n".join(urgent_lines_line)
+        + f"\n\n【今日の進捗】\n"
+        f"完了: {prog['completed_pomodoros']}/{prog['allocated_pomodoros']}ポモ\n"
+        f"残り: {prog['remaining_tasks_count']}件（あと{prog['remaining_minutes']}分）\n\n"
+        f"{adjust_line}"
+    )
+
+    return {"discord": discord_msg, "line": _truncate_line(line_msg)}
+
+
+def build_night_messages(rollover: dict[str, Any]) -> dict[str, str]:
+    """Build 23:00 night wrap-up, rollover result, and tomorrow's plan notification."""
+    today_d = date.fromisoformat(rollover["target_date"])
+    tomorrow_d = date.fromisoformat(rollover["tomorrow_date"])
+    today_label = _fmt_date_ja(today_d)
+    tomorrow_label = _fmt_date_ja(tomorrow_d)
+
+    ach = rollover["achievements"]
+    ach_lines = [
+        f"- ✅ **{a['title']}**（{a['completed_pomodoros']}ポモ＝{a['completed_minutes']}分）"
+        + (" 完走!" if a["fully_completed"] else " 前進!")
+        for a in ach
+    ] or ["- 本日の完了記録はまだありません（明日リスタートしましょう！）"]
+    ach_lines_line = [
+        f"・{a['title']}（{a['completed_pomodoros']}ポモ={a['completed_minutes']}分）"
+        for a in ach
+    ] or ["・本日の完了記録なし"]
+
+    carried = rollover["carried_over"]
+    carry_lines = [
+        f"- ➡️ **{c['title']}**：残り {c['remaining_pomodoros']}ポモ（{c['remaining_minutes']}分）を翌日以降へ自動再配分"
+        for c in carried
+    ] or ["- やり残しなし！完璧な1日でした 🎉"]
+    carry_lines_line = [
+        f"・{c['title']}：残{c['remaining_pomodoros']}ポモ({c['remaining_minutes']}分)を翌日以降へ再配分"
+        for c in carried
+    ] or ["・やり残しなし！"]
+
+    tmr_avail = rollover["tomorrow_availability"]
+    tmr_busy = [f"- {b['time_range']} {b['summary']}" for b in tmr_avail.get("busy_summary", [])] or ["- 予定なし"]
+    tmr_missions = rollover["tomorrow_missions"]
+    tmr_mission_discord = [
+        f"- {'⭐ ' if m.get('is_first_step') else ''}**{m['task_title']}**（{m['allocated_pomodoros']}ポモ＝{m['allocated_minutes']}分）\n"
+        f"  勉強法: {m['study_guide']}"
+        for m in tmr_missions
+    ] or ["- 明日の割当ミッションはありません"]
+    tmr_mission_line = [
+        f"・{'★' if m.get('is_first_step') else ''}{m['task_title']}({m['allocated_pomodoros']}ポモ/{m['allocated_minutes']}分)"
+        for m in tmr_missions
+    ] or ["・明日のミッションなし"]
+
+    warn_lines = [f"⚠️ {w['message']}" for w in rollover.get("overload_warnings", [])]
+    warn_section = ("\n\n" + "\n".join(warn_lines)) if warn_lines else ""
+
+    discord_msg = (
+        f"🌙 **{today_label} 夜の締め＆明日の準備（23:00）**\n\n"
+        f"🏆 **今日終わらせたこと（計 {rollover['total_completed_pomodoros']}ポモ＝{rollover['total_completed_minutes']}分）**\n"
+        + "\n".join(ach_lines)
+        + f"\n\n🔁 **やり残しの翌日自動繰り越し**\n"
+        + "\n".join(carry_lines)
+        + f"\n\n📅 **明日 {tomorrow_label} の予定**（作業キャパ: {tmr_avail['available_pomodoros']}ポモ＝{tmr_avail['available_pomodoros'] * 25}分）\n"
+        + "\n".join(tmr_busy)
+        + f"\n\n📝 **明日の勉強ミッション**\n"
+        + "\n".join(tmr_mission_discord)
+        + warn_section
+        + "\n\nおつかれさまでした！しっかり休んで明日に備えましょう。"
+    )
+
+    line_msg = (
+        f"🌙 {today_label} 夜の振り返り(23:00)\n\n"
+        f"【今日の達成】計{rollover['total_completed_pomodoros']}ポモ({rollover['total_completed_minutes']}分)\n"
+        + "\n".join(ach_lines_line)
+        + "\n\n【翌日への自動繰越】\n"
+        + "\n".join(carry_lines_line)
+        + f"\n\n【明日 {tomorrow_label} の予定】(キャパ{tmr_avail['available_pomodoros']}ポモ)\n"
+        + "\n".join(tmr_busy)
+        + "\n\n【明日のミッション】\n"
+        + "\n".join(tmr_mission_line)
+        + warn_section
+    )
+
+    return {"discord": discord_msg, "line": _truncate_line(line_msg)}

@@ -1,0 +1,6 @@
+# Core scripts (intake, calendar_sync, planner, notify, notion_sync, discord_poll)
+# run purely on Python 3.12+ standard library with ZERO external dependencies.
+#
+# Optional: install only if you want to run the always-on WebSocket Discord bot
+# (`python3 scripts/discord_bot.py`).
+discord.py>=2.4.0

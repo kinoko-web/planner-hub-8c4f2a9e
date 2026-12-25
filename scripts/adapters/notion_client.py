@@ -1,0 +1,290 @@
+"""
+Notion REST API adapter for the 2-database lightweight free-plan architecture:
+  - DB 1: タスク＆勉強マスター (NOTION_TASKS_DB_ID)
+  - DB 2: 日別ミッション＆ログ (NOTION_DAILY_DB_ID)
+
+SAFETY INVARIANT: Never deletes or archives existing Notion pages automatically.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+from datetime import date
+from typing import Any
+
+from scripts.core.config import get_env, now_jst
+from scripts.core.db import PlannerDB
+from scripts.core.parser import build_default_reminders, compute_dedupe_hash
+from scripts.core.study_advisor import recommend_study_method
+
+NOTION_BASE = "https://api.notion.com/v1"
+
+
+def _notion_request(method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    token = get_env("NOTION_API_TOKEN")
+    version = get_env("NOTION_API_VERSION", "2022-06-28")
+    if not token:
+        raise ValueError("NOTION_API_TOKEN is not set in .env.")
+
+    if method.upper() == "DELETE":
+        raise PermissionError("Safety policy forbids DELETE requests against Notion.")
+    if payload and payload.get("archived") is True:
+        raise PermissionError("Safety policy forbids archiving Notion pages automatically.")
+
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(
+        f"{NOTION_BASE}{path}",
+        data=data,
+        method=method.upper(),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Notion-Version": version,
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Notion API {method} {path} failed ({exc.code}): {detail}") from exc
+
+
+def _rich_text(value: str) -> dict[str, Any]:
+    return {"rich_text": [{"text": {"content": value[:1900]}}]} if value else {"rich_text": []}
+
+
+def _title_prop(value: str) -> dict[str, Any]:
+    return {"title": [{"text": {"content": value[:200]}}]}
+
+
+def _select_prop(value: str | None) -> dict[str, Any]:
+    return {"select": {"name": value}} if value else {"select": None}
+
+
+def _date_prop(iso_str: str | None) -> dict[str, Any]:
+    return {"date": {"start": iso_str}} if iso_str else {"date": None}
+
+
+def _extract_plain(prop: dict[str, Any] | None) -> str:
+    if not prop:
+        return ""
+    kind = prop.get("type")
+    if kind in ("title", "rich_text"):
+        return "".join(chunk.get("plain_text", "") for chunk in prop.get(kind, [])).strip()
+    if kind == "select" and prop.get("select"):
+        return prop["select"].get("name", "")
+    if kind == "status" and prop.get("status"):
+        return prop["status"].get("name", "")
+    if kind == "date" and prop.get("date"):
+        return prop["date"].get("start", "")
+    return ""
+
+
+def _extract_number(prop: dict[str, Any] | None, default: int = 0) -> int:
+    if not prop or prop.get("type") != "number" or prop.get("number") is None:
+        return default
+    return int(prop["number"])
+
+
+def build_task_notion_properties(task: dict[str, Any]) -> dict[str, Any]:
+    """Map local SQLite task record to Notion DB① properties."""
+    next_rem = task["reminders"][0]["remind_at"] if task.get("reminders") else None
+    props: dict[str, Any] = {
+        "タイトル": _title_prop(task["title"]),
+        "種別": _select_prop(task["item_type"]),
+        "カテゴリ": _select_prop(task["category"]),
+        "サブカテゴリ": _select_prop(task.get("subcategory")),
+        "期限・テスト日": _date_prop(task.get("due_at")),
+        "ステータス": _select_prop(task["status"]),
+        "優先度": _select_prop(task["priority"]),
+        "必要ポモドーロ数": {"number": int(task["estimated_pomodoros"])},
+        "完了ポモドーロ数": {"number": int(task["completed_pomodoros"])},
+        "推定所要時間(分)": {"number": int(task["estimated_minutes"])},
+        "必要量メモ": _rich_text(task.get("volume_note", "")),
+        "おすすめ勉強法": _rich_text(task.get("study_method", "")),
+        "次回リマインド": _date_prop(next_rem),
+        "入力元": _select_prop(task.get("source", "Antigravity")),
+        "ローカルID": _rich_text(task["id"]),
+    }
+    return props
+
+
+def build_daily_plan_notion_properties(
+    plan: dict[str, Any],
+    availability_note: str = "",
+) -> dict[str, Any]:
+    """Map local daily_plan row to Notion DB② properties."""
+    d_short = plan["plan_date"][5:].replace("-", "/")
+    props: dict[str, Any] = {
+        "ミッション名": _title_prop(f"[{d_short}] {plan['task_title']}"),
+        "実施日": _date_prop(plan["plan_date"]),
+        "カテゴリ": _select_prop(plan["category"]),
+        "最初の一手": {"checkbox": bool(plan.get("is_first_step", False))},
+        "割当ポモドーロ数": {"number": int(plan["allocated_pomodoros"])},
+        "割当時間(分)": {"number": int(plan["allocated_minutes"])},
+        "実績ポモドーロ数": {"number": int(plan["completed_pomodoros"])},
+        "実施ステータス": _select_prop(plan["status"]),
+        "今日の勉強法ガイド": _rich_text(plan.get("study_guide", "")),
+        "繰越回数": {"number": int(plan.get("carryover_count", 0))},
+        "空き時間メモ": _rich_text(availability_note),
+        "ミッションキー": _rich_text(plan["mission_key"]),
+    }
+    if plan.get("task_notion_page_id"):
+        props["対象タスク"] = {"relation": [{"id": plan["task_notion_page_id"]}]}
+    return props
+
+
+def pull_tasks_from_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, Any]:
+    """Import directly-added or edited Notion DB① tasks into local SQLite."""
+    tasks_db_id = get_env("NOTION_TASKS_DB_ID")
+    if not tasks_db_id:
+        raise ValueError("NOTION_TASKS_DB_ID is not set in .env.")
+
+    if not dry_run:
+        db.backup(reason="notion_pull")
+
+    results: list[dict[str, Any]] = []
+    cursor: str | None = None
+    while True:
+        body: dict[str, Any] = {"page_size": 100}
+        if cursor:
+            body["start_cursor"] = cursor
+        resp = _notion_request("POST", f"/databases/{tasks_db_id}/query", body)
+        results.extend(resp.get("results", []))
+        if not resp.get("has_more"):
+            break
+        cursor = resp.get("next_cursor")
+
+    imported = 0
+    updated = 0
+    for page in results:
+        if page.get("archived"):
+            continue
+        props = page.get("properties", {})
+        title = _extract_plain(props.get("タイトル"))
+        if not title:
+            continue
+        category = _extract_plain(props.get("カテゴリ")) or "大学IDその他課題"
+        subcat = _extract_plain(props.get("サブカテゴリ")) or None
+        item_type = _extract_plain(props.get("種別")) or "タスク"
+        due_at = _extract_plain(props.get("期限・テスト日")) or None
+        status = _extract_plain(props.get("ステータス")) or "未着手"
+        priority = _extract_plain(props.get("優先度")) or "中"
+        est_pomo = max(1, _extract_number(props.get("必要ポモドーロ数"), 2))
+        comp_pomo = max(0, _extract_number(props.get("完了ポモドーロ数"), 0))
+        volume_note = _extract_plain(props.get("必要量メモ"))
+        study_method = _extract_plain(props.get("おすすめ勉強法"))
+        local_id = _extract_plain(props.get("ローカルID")) or None
+        source = _extract_plain(props.get("入力元")) or "Notion"
+
+        if not study_method:
+            study_method = recommend_study_method(title, category, item_type, subcat, volume_note)["overall_method"]
+
+        payload = {
+            "id": local_id,
+            "notion_page_id": page["id"],
+            "dedupe_hash": compute_dedupe_hash(title, category, due_at),
+            "title": title,
+            "item_type": item_type if item_type in ("タスク", "勉強テーマ") else "タスク",
+            "category": category,
+            "subcategory": subcat if category == "サークル仕事" else None,
+            "due_at": due_at,
+            "due_ambiguous": False,
+            "estimated_pomodoros": est_pomo,
+            "completed_pomodoros": comp_pomo,
+            "volume_note": volume_note,
+            "priority": priority if priority in ("高", "中", "低") else "中",
+            "status": status if status in ("未着手", "進行中", "完了", "保留") else "未着手",
+            "study_method": study_method,
+            "reminders": build_default_reminders(due_at, item_type, now_jst()),
+            "source": source,
+            "source_ref": page["id"],
+            "raw_input": title,
+        }
+        if not dry_run:
+            _, created = db.upsert_task(payload)
+            if created:
+                imported += 1
+            else:
+                updated += 1
+        else:
+            imported += 1
+
+    return {"pulled_pages": len(results), "imported": imported, "updated": updated, "dry_run": dry_run}
+
+
+def push_tasks_to_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, Any]:
+    """Push local SQLite tasks to Notion DB① (create or update; never delete)."""
+    tasks_db_id = get_env("NOTION_TASKS_DB_ID")
+    if not tasks_db_id and not dry_run:
+        raise ValueError("NOTION_TASKS_DB_ID is not set in .env.")
+
+    tasks = db.list_tasks()
+    created = 0
+    updated = 0
+    previews: list[dict[str, Any]] = []
+
+    for task in tasks:
+        props = build_task_notion_properties(task)
+        if dry_run:
+            previews.append({"action": "update" if task.get("notion_page_id") else "create", "task_id": task["id"], "properties": props})
+            continue
+        if task.get("notion_page_id"):
+            _notion_request("PATCH", f"/pages/{task['notion_page_id']}", {"properties": props})
+            updated += 1
+        else:
+            resp = _notion_request(
+                "POST",
+                "/pages",
+                {"parent": {"database_id": tasks_db_id}, "properties": props},
+            )
+            db.set_task_notion_id(task["id"], resp["id"])
+            created += 1
+
+    return {"created": created, "updated": updated, "dry_run": dry_run, "previews": previews[:5]}
+
+
+def push_daily_plans_to_notion(
+    db: PlannerDB,
+    start_date: date,
+    end_date: date,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Push daily missions for [start_date, end_date] to Notion DB②."""
+    daily_db_id = get_env("NOTION_DAILY_DB_ID")
+    if not daily_db_id and not dry_run:
+        raise ValueError("NOTION_DAILY_DB_ID is not set in .env.")
+
+    plans = db.list_daily_plans(start_date, end_date)
+    created = 0
+    updated = 0
+    previews: list[dict[str, Any]] = []
+
+    for plan in plans:
+        avail = db.get_daily_availability(date.fromisoformat(plan["plan_date"]))
+        avail_note = ""
+        if avail:
+            slots = " / ".join(f"{s['start']}-{s['end']}" for s in avail.get("free_slots", [])[:3])
+            avail_note = f"空き {avail['available_pomodoros']}ポモ ({slots})"
+        props = build_daily_plan_notion_properties(plan, avail_note)
+
+        if dry_run:
+            previews.append({"action": "update" if plan.get("notion_page_id") else "create", "mission_key": plan["mission_key"], "properties": props})
+            continue
+
+        if plan.get("notion_page_id"):
+            _notion_request("PATCH", f"/pages/{plan['notion_page_id']}", {"properties": props})
+            updated += 1
+        else:
+            resp = _notion_request(
+                "POST",
+                "/pages",
+                {"parent": {"database_id": daily_db_id}, "properties": props},
+            )
+            db.set_daily_plan_notion_id(plan["mission_key"], resp["id"])
+            created += 1
+
+    return {"created": created, "updated": updated, "dry_run": dry_run, "previews": previews[:5]}

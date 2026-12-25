@@ -1,0 +1,27 @@
+{
+  "demo_date": "2026-12-25",
+  "demo_now": "2026-12-25T07:20:00+09:00",
+  "sample_memos": [
+    {
+      "source": "Discord",
+      "source_ref": "demo_msg_001",
+      "text": "12/27 23:59 音響信号処理 フーリエ変換レポート 2000字 3時間 重要"
+    },
+    {
+      "source": "Discord",
+      "source_ref": "demo_msg_002",
+      "text": "12/29 10:00 物理音響学 期末テスト対策 第1〜3章 過去問15問 4時間"
+    },
+    {
+      "source": "Discord",
+      "source_ref": "demo_msg_003",
+      "text": "12/26 21:00 3研 ライブ機材リスト作成とメンバー連絡 1.5時間"
+    }
+  ],
+  "ambiguous_memo": {
+    "source": "Discord",
+    "source_ref": "demo_msg_ambig_004",
+    "text": "来週くらい IDデザインプロトタイプ修正 2時間",
+    "follow_up_date": "12/30 23:59"
+  }
+}

@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "name": "personal-study-planner-automation",
+  "timezone": "Asia/Tokyo",
+  "env": {
+    "CRON_TZ": "Asia/Tokyo",
+    "TZ": "Asia/Tokyo"
+  },
+  "agent_permissions": {
+    "filesystem": {
+      "read": [
+        "AGENTS.md",
+        ".env",
+        ".agents/skills/**",
+        "config/**",
+        "scripts/**",
+        "data/**"
+      ],
+      "write": [
+        "data/planner.db",
+        "data/planner.db-*",
+        "data/backups/**",
+        "data/exports/**",
+        "data/state/**"
+      ],
+      "deny_delete": [
+        "index.html",
+        "manifest.webmanifest",
+        "sw.js",
+        "AGENTS.md",
+        "config/**",
+        "scripts/**",
+        "data/planner.db"
+      ]
+    },
+    "commands": {
+      "allow": [
+        "python3 scripts/sync_calendar.py*",
+        "python3 scripts/discord_poll.py*",
+        "python3 scripts/sync_notion.py*",
+        "python3 scripts/plan.py*",
+        "python3 scripts/notify.py*",
+        "python3 scripts/intake.py*"
+      ],
+      "deny": [
+        "rm *",
+        "git push*",
+        "git reset*"
+      ]
+    },
+    "network": {
+      "allow_hosts": [
+        "api.notion.com",
+        "discord.com",
+        "api.line.me",
+        "caldav.icloud.com",
+        "*.icloud.com"
+      ],
+      "calendar_readonly_only": true
+    }
+  },
+  "automations": [
+    {
+      "id": "morning-briefing-0730",
+      "name": "朝の作戦会議（07:30 JST）",
+      "builtin": "schedule",
+      "schedule": "CRON_TZ=Asia/Tokyo 30 7 * * *",
+      "cron": "30 7 * * *",
+      "timezone": "Asia/Tokyo",
+      "skills": [
+        "sync-calendar-readonly",
+        "intake-task",
+        "plan-study",
+        "daily-notify"
+      ],
+      "prompt": "AGENTS.md と各スキルに従い、07:30（Asia/Tokyo）の朝ルーチンを実行してください。1) `python3 scripts/sync_calendar.py --days 14` でiPhoneカレンダーを読み取り専用同期して空き時間を算出。2) `.env` にDiscord BotやNotionが設定されていれば `python3 scripts/discord_poll.py` と `python3 scripts/sync_notion.py --mode pull` で新規入力を取り込み（未設定ならスキップ）。3) `python3 scripts/notify.py --slot morning --channel both` で今日の勉強計画・勉強法・最初の一手を算出しDiscordとLINE Messaging APIへ送信。4) Notion設定済みなら `python3 scripts/sync_notion.py --mode push --days 7` でDB①/DB②を更新してください。"
+    },
+    {
+      "id": "evening-check-1800",
+      "name": "夕方の進捗＆期限チェック（18:00 JST）",
+      "builtin": "schedule",
+      "schedule": "CRON_TZ=Asia/Tokyo 0 18 * * *",
+      "cron": "0 18 * * *",
+      "timezone": "Asia/Tokyo",
+      "skills": [
+        "intake-task",
+        "plan-study",
+        "daily-notify"
+      ],
+      "prompt": "AGENTS.md と各スキルに従い、18:00（Asia/Tokyo）の夕方チェックを実行してください。1) Notion設定済みなら `python3 scripts/sync_notion.py --mode pull` で昼間に更新された進捗を取得（未設定ならスキップ）。2) `python3 scripts/notify.py --slot evening --channel both` を実行し、期限が近い要注意タスク・今日の残り作業・終わりきらない場合の明日へ回す調整案をDiscordとLINE Messaging APIへ送信してください。"
+    },
+    {
+      "id": "night-wrapup-2300",
+      "name": "夜の締め＆翌日準備（23:00 JST）",
+      "builtin": "schedule",
+      "schedule": "CRON_TZ=Asia/Tokyo 0 23 * * *",
+      "cron": "0 23 * * *",
+      "timezone": "Asia/Tokyo",
+      "skills": [
+        "sync-calendar-readonly",
+        "plan-study",
+        "daily-notify"
+      ],
+      "prompt": "AGENTS.md と各スキルに従い、23:00（Asia/Tokyo）の夜ルーチンを実行してください。1) `python3 scripts/sync_calendar.py --days 14` で明日以降の最新予定を読み取り専用同期。2) Notion設定済みなら `python3 scripts/sync_notion.py --mode pull` で本日の完了実績を反映（未設定ならスキップ）。3) `python3 scripts/notify.py --slot night --channel both` で本日の達成ログ集計・やり残しの翌日自動繰り越し・明日の予定＆ミッション生成を行い、DiscordとLINE Messaging APIへ送信。4) Notion設定済みなら `python3 scripts/sync_notion.py --mode push --days 7` で繰り越し後の計画を反映してください。"
+    }
+  ]
+}

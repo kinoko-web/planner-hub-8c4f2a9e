@@ -1,0 +1,40 @@
+{
+  "timezone": "Asia/Tokyo",
+  "pomodoro_minutes": 25,
+  "break_minutes": 5,
+  "slot_minutes": 30,
+  "event_buffer_minutes": 15,
+  "active_windows": {
+    "weekday": {
+      "start": "08:00",
+      "end": "23:00"
+    },
+    "weekend": {
+      "start": "09:00",
+      "end": "23:00"
+    }
+  },
+  "fixed_blocks": [
+    {
+      "label": "昼食・休憩",
+      "start": "12:15",
+      "end": "13:00",
+      "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+    },
+    {
+      "label": "夕食・入浴",
+      "start": "19:00",
+      "end": "20:15",
+      "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+    }
+  ],
+  "daily_max_pomodoros": {
+    "weekday": 10,
+    "weekend": 12
+  },
+  "min_slot_minutes": 25,
+  "max_pomodoros_per_task_per_day": 4,
+  "evening_cutoff_hour": 22,
+  "planning_horizon_days": 14,
+  "backup_retention_count": 30
+}
