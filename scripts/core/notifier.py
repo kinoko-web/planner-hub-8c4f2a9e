@@ -29,11 +29,20 @@ def _truncate_line(text: str, limit: int = 1900) -> str:
     return text[: limit - 25].rstrip() + "\n…（続きはNotionで確認）"
 
 
+def _severity_icon(severity: str) -> str:
+    if severity in ("critical", "urgent"):
+        return "🚨"
+    if severity == "warning":
+        return "⚠️"
+    return "🔔"
+
+
 def build_morning_messages(
     target_date: date,
     availability: dict[str, Any],
     missions: list[dict[str, Any]],
     overload_warnings: list[dict[str, Any]] | None = None,
+    deadline_reminders: list[dict[str, Any]] | None = None,
 ) -> dict[str, str]:
     """Build 07:30 morning start notification for Discord and LINE Messaging API."""
     date_label = _fmt_date_ja(target_date)
@@ -84,6 +93,21 @@ def build_morning_messages(
         else "【最初の25分で手をつける1個】\n▶ 今日の予定タスクはありません。"
     )
 
+    rem_list = deadline_reminders or []
+    rem_section_discord = ""
+    rem_section_line = ""
+    if rem_list:
+        rem_d_lines = [
+            f"- {_severity_icon(r.get('severity', 'heads_up'))} **{r['title']}**（{r['risk_label']}｜残り {r['remaining_pomodoros']}ポモ＝{r['remaining_minutes']}分）"
+            for r in rem_list[:6]
+        ]
+        rem_l_lines = [
+            f"・{r['title']}（{r['risk_label']} / 残{r['remaining_minutes']}分）"
+            for r in rem_list[:6]
+        ]
+        rem_section_discord = "\n\n🔔 **締切リマインド（4日以内・事前通知）**\n" + "\n".join(rem_d_lines)
+        rem_section_line = "\n\n【締切リマインド(4日以内)】\n" + "\n".join(rem_l_lines)
+
     warn_lines = [f"⚠️ {w['message']}" for w in (overload_warnings or [])]
     warn_section = ("\n\n" + "\n".join(warn_lines)) if warn_lines else ""
 
@@ -92,8 +116,9 @@ def build_morning_messages(
         f"📅 **今日の予定（iPhoneカレンダー同期）**\n"
         + "\n".join(schedule_lines)
         + f"\n⚙️ 固定ルール: {_format_fixed_rules_line(target_date)}\n"
-        f"⏱️ 本日の作業キャパ: **{avail_pomos}ポモ（{avail_mins}分）**｜空き枠: {slot_summary}\n\n"
-        f"{first_block_discord}\n\n"
+        f"⏱️ 本日の作業キャパ: **{avail_pomos}ポモ（{avail_mins}分）**｜空き枠: {slot_summary}"
+        + rem_section_discord
+        + f"\n\n{first_block_discord}\n\n"
         f"📚 **今日の勉強ミッション**\n"
         + "\n".join(mission_lines_discord)
         + warn_section
@@ -104,8 +129,9 @@ def build_morning_messages(
         f"【今日の予定】\n"
         + "\n".join(schedule_lines)
         + f"\n作業キャパ: {avail_pomos}ポモ({avail_mins}分)\n"
-        f"空き枠: {slot_summary}\n\n"
-        f"{first_block_line}\n\n"
+        f"空き枠: {slot_summary}"
+        + rem_section_line
+        + f"\n\n{first_block_line}\n\n"
         f"【今日のミッション】\n"
         + "\n".join(mission_lines_line)
         + warn_section
@@ -122,14 +148,14 @@ def build_evening_messages(check_data: dict[str, Any]) -> dict[str, str]:
     urgents = check_data["urgent_tasks"]
 
     urgent_lines = [
-        f"- 🚨 **{u['title']}**（{u['risk_label']}｜残り {u['remaining_pomodoros']}ポモ＝{u['remaining_minutes']}分）"
+        f"- {_severity_icon(u.get('severity', 'urgent'))} **{u['title']}**（{u['risk_label']}｜残り {u['remaining_pomodoros']}ポモ＝{u['remaining_minutes']}分）"
         for u in urgents
-    ] or ["- 48時間以内に迫った危険タスクはありません"]
+    ] or ["- 4日以内に迫った未完了タスクはありません"]
 
     urgent_lines_line = [
         f"・{u['title']}（{u['risk_label']} / 残{u['remaining_pomodoros']}ポモ={u['remaining_minutes']}分）"
         for u in urgents
-    ] or ["・48時間以内の危険タスクなし"]
+    ] or ["・4日以内の未完了タスクなし"]
 
     if check_data["needs_adjustment"]:
         keep_str = "\n".join(f"- 今夜やる: **{k['title']}**（{k['pomodoros']}ポモ＝{k['minutes']}分）" for k in check_data["keep_tonight"]) or "- 今夜は休息優先"
@@ -150,7 +176,7 @@ def build_evening_messages(check_data: dict[str, Any]) -> dict[str, str]:
 
     discord_msg = (
         f"🌆 **{date_label} 夕方の進捗＆期限チェック（18:00）**\n\n"
-        f"⚠️ **期限が近い・要注意タスク**\n"
+        f"⚠️ **期限リマインド・要注意タスク（4日以内）**\n"
         + "\n".join(urgent_lines)
         + f"\n\n📊 **今日の進捗**\n"
         f"- 完了: **{prog['completed_pomodoros']} / {prog['allocated_pomodoros']}ポモ**\n"
@@ -160,7 +186,7 @@ def build_evening_messages(check_data: dict[str, Any]) -> dict[str, str]:
 
     line_msg = (
         f"🌆 {date_label} 夕方チェック(18:00)\n\n"
-        f"【期限が近いタスク】\n"
+        f"【期限リマインド(4日以内)】\n"
         + "\n".join(urgent_lines_line)
         + f"\n\n【今日の進捗】\n"
         f"完了: {prog['completed_pomodoros']}/{prog['allocated_pomodoros']}ポモ\n"

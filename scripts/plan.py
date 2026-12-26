@@ -18,7 +18,12 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.core.config import today_jst
 from scripts.core.db import PlannerDB
-from scripts.core.planner import build_evening_check, generate_study_plan, run_night_rollover
+from scripts.core.planner import (
+    build_evening_check,
+    generate_study_plan,
+    refresh_all_active_reminders,
+    run_night_rollover,
+)
 
 
 def main() -> None:
@@ -40,6 +45,8 @@ def main() -> None:
 
     p_night = sub.add_parser("night-rollover", help="Run 23:00 wrap-up and automatic next-day carryover")
     p_night.add_argument("--date", help="Target date YYYY-MM-DD (default: today JST)")
+
+    sub.add_parser("refresh-reminders", help="Recalculate reminders for all active tasks from config")
 
     args = parser.parse_args()
     db = PlannerDB(args.db)
@@ -67,6 +74,10 @@ def main() -> None:
     elif args.command == "night-rollover":
         res = run_night_rollover(db, target_date=target)
         print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif args.command == "refresh-reminders":
+        db.backup(reason="refresh_reminders")
+        count = refresh_all_active_reminders(db)
+        print(json.dumps({"updated_tasks": count}, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

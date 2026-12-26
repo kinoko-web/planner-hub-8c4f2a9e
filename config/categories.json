@@ -154,9 +154,10 @@
     "導出"
   ],
   "default_reminders_hours_before": {
-    "タスク": [24, 3],
-    "勉強テーマ": [72, 24, 3]
+    "タスク": [96, 72, 24, 3],
+    "勉強テーマ": [168, 96, 72, 24, 3]
   },
+  "reminder_alert_days_before": 4,
   "default_pomodoros_by_type": {
     "タスク": 2,
     "勉強テーマ": 4

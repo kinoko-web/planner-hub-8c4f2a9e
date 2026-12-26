@@ -91,7 +91,13 @@ def _extract_number(prop: dict[str, Any] | None, default: int = 0) -> int:
 
 def build_task_notion_properties(task: dict[str, Any]) -> dict[str, Any]:
     """Map local SQLite task record to Notion DB① properties."""
-    next_rem = task["reminders"][0]["remind_at"] if task.get("reminders") else None
+    now_iso = now_jst().isoformat()
+    upcoming = [
+        r["remind_at"]
+        for r in (task.get("reminders") or [])
+        if r.get("remind_at") and r["remind_at"] >= now_iso
+    ]
+    next_rem = upcoming[0] if upcoming else (task["reminders"][0]["remind_at"] if task.get("reminders") else None)
     props: dict[str, Any] = {
         "タイトル": _title_prop(task["title"]),
         "種別": _select_prop(task["item_type"]),

@@ -382,12 +382,101 @@ def generate_study_plan(
     }
 
 
+def collect_deadline_reminders(
+    db: PlannerDB,
+    target_date: date,
+    alert_days: int | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Collect active tasks needing a deadline heads-up on `target_date`:
+      - Overdue, due today, due within `alert_days` (default 4 days from config)
+      - OR having a scheduled reminder falling on `target_date` (e.g. 7 days before a test)
+    """
+    from .config import load_categories_config
+
+    cfg = load_categories_config()
+    window_days = int(alert_days if alert_days is not None else cfg.get("reminder_alert_days_before", 4))
+    all_active = db.list_tasks(statuses=["未着手", "進行中"])
+    target_iso = target_date.isoformat()
+
+    items: list[dict[str, Any]] = []
+    for t in all_active:
+        if t["remaining_pomodoros"] <= 0:
+            continue
+        due_dt = parse_iso_jst(t.get("due_at"))
+        if not due_dt:
+            continue
+        days_left = (due_dt.date() - target_date).days
+        matched_rem_label = ""
+        for rem in t.get("reminders") or []:
+            if str(rem.get("remind_at", ""))[:10] == target_iso:
+                matched_rem_label = rem.get("label", "")
+                break
+
+        if days_left <= window_days or matched_rem_label:
+            if days_left < 0:
+                risk = "期限超過"
+                severity = "critical"
+            elif days_left == 0:
+                risk = "本日締切"
+                severity = "critical"
+            elif days_left == 1:
+                risk = "明日締切"
+                severity = "urgent"
+            elif days_left == 2:
+                risk = "あと2日"
+                severity = "warning"
+            elif matched_rem_label:
+                risk = f"あと{days_left}日・{matched_rem_label}"
+                severity = "heads_up"
+            else:
+                risk = f"あと{days_left}日（事前リマインド）"
+                severity = "heads_up"
+
+            items.append(
+                {
+                    "task_id": t["id"],
+                    "title": t["title"],
+                    "category": t["category"],
+                    "item_type": t["item_type"],
+                    "due_at": t["due_at"],
+                    "days_left": days_left,
+                    "risk_label": risk,
+                    "severity": severity,
+                    "remaining_pomodoros": t["remaining_pomodoros"],
+                    "remaining_minutes": t["remaining_minutes"],
+                }
+            )
+
+    items.sort(key=lambda x: (x["days_left"], -x["remaining_pomodoros"], x["title"]))
+    return items
+
+
+def refresh_all_active_reminders(db: PlannerDB, now: datetime | None = None) -> int:
+    """Recalculate reminders for all active tasks using current config/categories.json rules."""
+    from .config import now_jst
+    from .parser import build_default_reminders
+
+    base_now = (now or now_jst()).astimezone(JST)
+    active = db.list_tasks(statuses=["未着手", "進行中"])
+    updated = 0
+    for t in active:
+        if not t.get("due_at"):
+            continue
+        new_rems = build_default_reminders(t["due_at"], t["item_type"], base_now)
+        db.upsert_task({"id": t["id"], "reminders": new_rems})
+        updated += 1
+    if updated:
+        db.export_dashboard_snapshot()
+    return updated
+
+
 def build_evening_check(
     db: PlannerDB,
     target_date: date,
     check_hour: int = 18,
 ) -> dict[str, Any]:
-    """Build 18:00 progress summary, risky deadlines, and realistic defer-to-tomorrow proposal."""
+    """Build 18:00 progress summary, risky/advance-reminder deadlines, and defer proposal."""
     rules = load_schedule_rules()
     cutoff_hour = int(rules.get("evening_cutoff_hour", 22))
     events = db.list_calendar_events(target_date, target_date)
@@ -409,27 +498,8 @@ def build_evening_check(
     remaining_plans = [p for p in today_plans if p["remaining_pomodoros"] > 0 and p["status"] != "完了"]
     total_rem_pomos = sum(p["remaining_pomodoros"] for p in remaining_plans)
 
-    # Risky / near-deadline tasks (overdue, due today, due within 48 hours)
-    all_active = db.list_tasks(statuses=["未着手", "進行中"])
-    urgent_tasks: list[dict[str, Any]] = []
-    for t in all_active:
-        due_dt = parse_iso_jst(t.get("due_at"))
-        if not due_dt:
-            continue
-        days_left = (due_dt.date() - target_date).days
-        if days_left <= 2 and t["remaining_pomodoros"] > 0:
-            risk = "期限超過" if days_left < 0 else ("本日締切" if days_left == 0 else f"あと{days_left}日")
-            urgent_tasks.append(
-                {
-                    "task_id": t["id"],
-                    "title": t["title"],
-                    "category": t["category"],
-                    "due_at": t["due_at"],
-                    "risk_label": risk,
-                    "remaining_pomodoros": t["remaining_pomodoros"],
-                    "remaining_minutes": t["remaining_minutes"],
-                }
-            )
+    # Risky & advance-reminder tasks (4 days out + scheduled reminder dates)
+    urgent_tasks = collect_deadline_reminders(db, target_date)
 
     # Reschedule proposal if remaining work > evening capacity
     keep_tonight: list[dict[str, Any]] = []

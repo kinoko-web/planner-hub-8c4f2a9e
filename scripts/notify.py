@@ -29,6 +29,7 @@ from scripts.core.notifier import (
 )
 from scripts.core.planner import (
     build_evening_check,
+    collect_deadline_reminders,
     generate_study_plan,
     run_night_rollover,
 )
@@ -45,11 +46,13 @@ def prepare_and_send_notification(
     """Generate slot messages and optionally dispatch to Discord and/or LINE."""
     if slot == "morning":
         plan_result = generate_study_plan(db, start_date=target_date, create_backup=not dry_run)
+        reminders = collect_deadline_reminders(db, target_date=target_date)
         messages = build_morning_messages(
             target_date=target_date,
             availability=plan_result["today_availability"],
             missions=plan_result["today_plans"],
             overload_warnings=plan_result["overload_warnings"],
+            deadline_reminders=reminders,
         )
     elif slot == "evening":
         check_data = build_evening_check(db, target_date=target_date)

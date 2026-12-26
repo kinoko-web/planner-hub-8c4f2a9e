@@ -270,20 +270,29 @@ def _determine_priority(text: str, due_at: str | None, base_now: datetime) -> st
     return "中"
 
 
+def _format_reminder_label(hours_before: int) -> str:
+    if hours_before >= 24 and hours_before % 24 == 0:
+        days = hours_before // 24
+        if days == 1:
+            return "期限前日"
+        return f"期限{days}日前"
+    return f"期限{hours_before}時間前"
+
+
 def build_default_reminders(due_at: str | None, item_type: str, base_now: datetime) -> list[dict[str, str]]:
-    """Generate default reminder timestamps (e.g. 24h & 3h before due) in Asia/Tokyo."""
+    """Generate default reminder timestamps (e.g. 4d, 3d, 1d, 3h before due) in Asia/Tokyo."""
     if not due_at:
         return []
     due_dt = parse_iso_jst(due_at)
     if not due_dt:
         return []
     cfg = load_categories_config()
-    hours_list = cfg.get("default_reminders_hours_before", {}).get(item_type, [24, 3])
+    hours_list = cfg.get("default_reminders_hours_before", {}).get(item_type, [96, 72, 24, 3])
     reminders: list[dict[str, str]] = []
-    for h in hours_list:
-        remind_dt = due_dt - timedelta(hours=int(h))
+    for h in sorted({int(x) for x in hours_list}, reverse=True):
+        remind_dt = due_dt - timedelta(hours=h)
         if remind_dt > base_now:
-            reminders.append({"label": f"期限{h}時間前", "remind_at": remind_dt.isoformat()})
+            reminders.append({"label": _format_reminder_label(h), "remind_at": remind_dt.isoformat()})
     if not reminders and due_dt > base_now:
         reminders.append({"label": "期限直前", "remind_at": (base_now + timedelta(minutes=30)).isoformat()})
     return reminders
@@ -411,7 +420,15 @@ def format_intake_reply(result: dict[str, Any]) -> str:
     tag = "♻️ **重複検知（既存タスクを保持）**" if status == "duplicate" else "✅ **タスクを登録しました**"
     due_disp = task["due_at"][:16].replace("T", " ") if task.get("due_at") else "未設定"
     sub = f" / {task['subcategory']}" if task.get("subcategory") else ""
-    next_rem = task["reminders"][0]["remind_at"][:16].replace("T", " ") if task.get("reminders") else "なし"
+    rems = task.get("reminders") or []
+    if rems:
+        rem_parts = [
+            f"{r['remind_at'][5:10].replace('-', '/')} {r['remind_at'][11:16]}({r['label']})"
+            for r in rems[:4]
+        ]
+        next_rem = " / ".join(rem_parts)
+    else:
+        next_rem = "なし"
     return (
         f"{tag}\n"
         f"・**タイトル**: {task['title']}（`{task['id']}`）\n"
@@ -419,6 +436,6 @@ def format_intake_reply(result: dict[str, Any]) -> str:
         f"・**期限（JST）**: {due_disp}｜**優先度**: {task['priority']}｜**状態**: {task['status']}\n"
         f"・**見積り**: {task['estimated_pomodoros']}ポモドーロ（{task['estimated_minutes']}分）"
         + (f"｜必要量: {task['volume_note']}" if task.get("volume_note") else "")
-        + f"\n・**次回リマインド**: {next_rem}\n"
+        + f"\n・**リマインド予定**: {next_rem}\n"
         f"・**おすすめ勉強法**: {task['study_method']}"
     )
