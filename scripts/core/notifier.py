@@ -165,12 +165,33 @@ def build_morning_messages(
     return {"discord": discord_msg, "line": _truncate_line(line_msg)}
 
 
+def _format_triage_blocks(triage_tasks: list[dict[str, Any]]) -> tuple[str, str]:
+    if not triage_tasks:
+        return "", ""
+    d_lines = []
+    l_lines = []
+    for t in triage_tasks[:3]:
+        d_lines.append(
+            f"- 🧹 **{t['title']}**（繰越 **{t['carryover_count']}回**）\n"
+            f"  ① さらに小さく割る（2分着手→25分）／ ② 締切を見直す ／ ③ 思い切って捨てる（保留・削除）\n"
+            f"  ▶ 返信例: `「{t['title'][:10]}は①で」` / `「② 1/10」` / `「③で」`"
+        )
+        l_lines.append(
+            f"・{t['title']}(繰越{t['carryover_count']}回) → ①小さく割る / ②締切見直し / ③捨てる"
+        )
+    return (
+        "\n\n🧹 **先延ばし常習タスクの仕分け（繰越3回以上）**\n" + "\n".join(d_lines),
+        "\n\n【先延ばし仕分け(繰越3回+)】\n" + "\n".join(l_lines),
+    )
+
+
 def build_evening_messages(check_data: dict[str, Any]) -> dict[str, str]:
     """Build 18:00 evening progress & deadline check notification."""
     d = date.fromisoformat(check_data["target_date"])
     date_label = _fmt_date_ja(d)
     prog = check_data["progress"]
     urgents = check_data["urgent_tasks"]
+    triage_discord, triage_line = _format_triage_blocks(check_data.get("triage_tasks") or [])
 
     urgent_lines = [
         f"- {_severity_icon(u.get('severity', 'urgent'))} **{u['title']}**（{u['risk_label']}｜残り {u['remaining_pomodoros']}ポモ＝{u['remaining_minutes']}分）"
@@ -207,6 +228,7 @@ def build_evening_messages(check_data: dict[str, Any]) -> dict[str, str]:
         f"- 完了: **{prog['completed_pomodoros']} / {prog['allocated_pomodoros']}ポモ**\n"
         f"- 残り: **{prog['remaining_tasks_count']}タスク（あと{prog['remaining_pomodoros']}ポモ＝{prog['remaining_minutes']}分）**\n\n"
         f"{adjust_discord}"
+        + triage_discord
     )
 
     line_msg = (
@@ -217,13 +239,14 @@ def build_evening_messages(check_data: dict[str, Any]) -> dict[str, str]:
         f"完了: {prog['completed_pomodoros']}/{prog['allocated_pomodoros']}ポモ\n"
         f"残り: {prog['remaining_tasks_count']}件（あと{prog['remaining_minutes']}分）\n\n"
         f"{adjust_line}"
+        + triage_line
     )
 
     return {"discord": discord_msg, "line": _truncate_line(line_msg)}
 
 
 def build_night_messages(rollover: dict[str, Any]) -> dict[str, str]:
-    """Build 23:00 night wrap-up, rollover result, and tomorrow's plan notification."""
+    """Build 23:00 night wrap-up, rollover result, Sunday weekly summary, and 1-line streak."""
     today_d = date.fromisoformat(rollover["target_date"])
     tomorrow_d = date.fromisoformat(rollover["tomorrow_date"])
     today_label = _fmt_date_ja(today_d)
@@ -266,18 +289,45 @@ def build_night_messages(rollover: dict[str, Any]) -> dict[str, str]:
     warn_lines = [f"⚠️ {w['message']}" for w in rollover.get("overload_warnings", [])]
     warn_section = ("\n\n" + "\n".join(warn_lines)) if warn_lines else ""
 
+    triage_discord, triage_line = _format_triage_blocks(rollover.get("triage_tasks") or [])
+
+    weekly = rollover.get("weekly_summary")
+    weekly_discord = ""
+    weekly_line = ""
+    if weekly:
+        cat_d = " / ".join(f"{c['category']}: {c['minutes']}分" for c in weekly["category_breakdown"]) or "記録なし"
+        weekly_discord = (
+            f"\n\n📊 **今週の達成まとめ（{weekly['week_start'][5:].replace('-', '/')}〜{weekly['week_end'][5:].replace('-', '/')}）**\n"
+            f"- 完了タスク: **{weekly['completed_tasks_count']}件**｜稼働日数: **{weekly['active_days']}/7日**｜総作業時間: **{weekly['total_time_label']}**\n"
+            f"- カテゴリ別: {cat_d}\n"
+            f"- 一番頑張ったこと: **{weekly['top_effort']}**\n"
+            f"- 💐 {weekly['encouragement']}"
+        )
+        weekly_line = (
+            f"\n\n【今週の達成まとめ】\n"
+            f"完了{weekly['completed_tasks_count']}件 / 稼働{weekly['active_days']}日 / 計{weekly['total_time_label']}\n"
+            f"内訳: {cat_d}\n"
+            f"一番頑張った: {weekly['top_effort']}\n"
+            f"{weekly['encouragement']}"
+        )
+
+    streak_line = (rollover.get("streak") or {}).get("one_line", "")
+    streak_footer = f"\n{streak_line}" if streak_line else ""
+
     discord_msg = (
         f"🌙 **{today_label} 夜の締め＆明日の準備（23:00）**\n\n"
         f"🏆 **今日終わらせたこと（計 {rollover['total_completed_pomodoros']}ポモ＝{rollover['total_completed_minutes']}分）**\n"
         + "\n".join(ach_lines)
         + f"\n\n🔁 **やり残しの翌日自動繰り越し**\n"
         + "\n".join(carry_lines)
+        + triage_discord
         + f"\n\n📅 **明日 {tomorrow_label} の予定**（作業キャパ: {tmr_avail['available_pomodoros']}ポモ＝{tmr_avail['available_pomodoros'] * 25}分）\n"
         + "\n".join(tmr_busy)
         + f"\n\n📝 **明日の勉強ミッション**\n"
         + "\n".join(tmr_mission_discord)
         + warn_section
-        + "\n\nおつかれさまでした！しっかり休んで明日に備えましょう。"
+        + weekly_discord
+        + f"\n\nおつかれさまでした！しっかり休んで明日に備えましょう。{streak_footer}"
     )
 
     line_msg = (
@@ -286,11 +336,14 @@ def build_night_messages(rollover: dict[str, Any]) -> dict[str, str]:
         + "\n".join(ach_lines_line)
         + "\n\n【翌日への自動繰越】\n"
         + "\n".join(carry_lines_line)
+        + triage_line
         + f"\n\n【明日 {tomorrow_label} の予定】(キャパ{tmr_avail['available_pomodoros']}ポモ)\n"
         + "\n".join(tmr_busy)
         + "\n\n【明日のミッション】\n"
         + "\n".join(tmr_mission_line)
         + warn_section
+        + weekly_line
+        + streak_footer
     )
 
     return {"discord": discord_msg, "line": _truncate_line(line_msg)}

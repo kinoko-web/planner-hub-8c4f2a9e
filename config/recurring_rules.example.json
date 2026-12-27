@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "rec_shift_monthly",
+      "title": "アルバイト シフト提出",
+      "category": "家事バイト等その他",
+      "subcategory": null,
+      "item_type": "タスク",
+      "priority": "高",
+      "estimated_pomodoros": 1,
+      "frequency": "monthly",
+      "day_of_month": 20,
+      "due_time": "23:59",
+      "lead_days": 2,
+      "active": true
+    },
+    {
+      "id": "rec_3ken_weekly",
+      "title": "3研 定例ミーティング準備",
+      "category": "サークル仕事",
+      "subcategory": "3研",
+      "item_type": "タスク",
+      "priority": "中",
+      "estimated_pomodoros": 2,
+      "frequency": "weekly",
+      "weekday": 2,
+      "due_time": "18:00",
+      "lead_days": 1,
+      "active": true
+    }
+  ]
+}

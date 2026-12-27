@@ -13,6 +13,7 @@ data/exports/
 data/demo/
 data/state/
 data/logs/
+data/recurring_rules.json
 *.sqlite
 *.sqlite3
 

@@ -211,7 +211,9 @@ def pull_tasks_from_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, An
             "raw_input": title,
         }
         if not dry_run:
-            _, created = db.upsert_task(payload)
+            saved_task, created = db.upsert_task(payload)
+            if saved_task["status"] == "完了" and saved_task["completed_pomodoros"] > 0:
+                db.record_estimation_completion(saved_task)
             if created:
                 imported += 1
             else:

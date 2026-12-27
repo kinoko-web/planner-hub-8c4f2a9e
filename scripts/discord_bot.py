@@ -100,8 +100,10 @@ def _process_text_sync(
     content: str,
     ref_content: str | None = None,
 ) -> dict[str, object]:
-    """Run roadmap feedback OR deterministic intake + replan + optional Notion push synchronously."""
+    """Run triage / recurring / roadmap feedback OR deterministic intake + replan + Notion push."""
+    from scripts.core.recurring import detect_and_handle_recurring_command
     from scripts.core.roadmap_feedback import detect_and_handle_feedback
+    from scripts.core.triage import detect_and_handle_triage_reply
 
     clarify_match = re.match(r"^(in_[a-f0-9]{10})\s+(.+)$", content)
     if clarify_match:
@@ -111,7 +113,23 @@ def _process_text_sync(
         if ref_match:
             res = resolve_pending_due(db, ref_match.group(1), content)
         else:
-            # Check for exam roadmap progress / ×-mark / low-energy feedback first
+            # 1. Chronic postponement triage replies ("〇〇は①で", "削除確定 task_xxx")
+            tri = detect_and_handle_triage_reply(db, content)
+            if tri.get("matched"):
+                reply = str(tri.get("reply", ""))
+                if tri.get("status") in ("applied", "held", "deleted"):
+                    reply += _sync_plan_and_notion(db)
+                return {"status": f"triage_{tri.get('status')}", "reply": reply}
+
+            # 2. Recurring task natural-language commands ("毎月20日にシフト提出を追加", "定期タスク一覧")
+            rec = detect_and_handle_recurring_command(db, content)
+            if rec.get("matched"):
+                reply = str(rec.get("reply", ""))
+                if rec.get("generated"):
+                    reply += _sync_plan_and_notion(db)
+                return {"status": f"recurring_{rec.get('action')}", "reply": reply}
+
+            # 3. Exam roadmap progress / ×-mark / low-energy feedback
             fb = detect_and_handle_feedback(db, content)
             if fb.get("matched"):
                 reply = str(fb.get("reply", ""))

@@ -561,9 +561,14 @@ def build_evening_check(
                 }
             )
 
+    from .triage import find_chronic_postponed_tasks
+
+    triage_tasks = find_chronic_postponed_tasks(db)
+
     return {
         "target_date": target_date.isoformat(),
         "urgent_tasks": urgent_tasks,
+        "triage_tasks": triage_tasks,
         "progress": {
             "allocated_pomodoros": total_alloc,
             "completed_pomodoros": total_done,
@@ -583,10 +588,14 @@ def run_night_rollover(db: PlannerDB, target_date: date) -> dict[str, Any]:
     """
     23:00 wrap-up:
     1) Backup DB
-    2) Summarize today's achievements
+    2) Summarize today's achievements & record daily achievement log / streak (+ Sunday weekly summary)
     3) Mark unfinished plans as 一部残し / 翌日繰越 and auto-replan from tomorrow
-    4) Return tomorrow's schedule + study missions
+    4) Detect chronic postponed tasks (>=3 carryovers)
+    5) Return tomorrow's schedule + study missions
     """
+    from .streak import build_weekly_summary, compute_streak, record_daily_achievement
+    from .triage import find_chronic_postponed_tasks
+
     db.backup(reason="night_rollover")
     today_plans = db.list_daily_plans(target_date, target_date)
 
@@ -629,6 +638,11 @@ def run_night_rollover(db: PlannerDB, target_date: date) -> dict[str, Any]:
                 }
             )
 
+    record_daily_achievement(db, target_date)
+    streak_info = compute_streak(db, target_date)
+    weekly_summary = build_weekly_summary(db, target_date) if target_date.weekday() == 6 else None
+    triage_tasks = find_chronic_postponed_tasks(db)
+
     tomorrow = target_date + timedelta(days=1)
     replan = generate_study_plan(db, start_date=tomorrow, create_backup=False)
     tomorrow_events = db.list_calendar_events(tomorrow, tomorrow)
@@ -640,6 +654,9 @@ def run_night_rollover(db: PlannerDB, target_date: date) -> dict[str, Any]:
         "total_completed_pomodoros": sum(a["completed_pomodoros"] for a in achievements),
         "total_completed_minutes": sum(a["completed_minutes"] for a in achievements),
         "carried_over": carried_over,
+        "streak": streak_info,
+        "weekly_summary": weekly_summary,
+        "triage_tasks": triage_tasks,
         "tomorrow_events": tomorrow_events,
         "tomorrow_availability": replan["today_availability"],
         "tomorrow_missions": replan["today_plans"],

@@ -429,12 +429,14 @@ def format_intake_reply(result: dict[str, Any]) -> str:
         next_rem = " / ".join(rem_parts)
     else:
         next_rem = "なし"
+    cal_note = payload.get("calibration_note") or ""
+    cal_suffix = f"（※{cal_note}）" if cal_note else ""
     return (
         f"{tag}\n"
         f"・**タイトル**: {task['title']}（`{task['id']}`）\n"
         f"・**種別 / カテゴリ**: {task['item_type']} / `{task['category']}{sub}`\n"
         f"・**期限（JST）**: {due_disp}｜**優先度**: {task['priority']}｜**状態**: {task['status']}\n"
-        f"・**見積り**: {task['estimated_pomodoros']}ポモドーロ（{task['estimated_minutes']}分）"
+        f"・**見積り**: {task['estimated_pomodoros']}ポモドーロ（{task['estimated_minutes']}分）{cal_suffix}"
         + (f"｜必要量: {task['volume_note']}" if task.get("volume_note") else "")
         + f"\n・**リマインド予定**: {next_rem}\n"
         f"・**おすすめ勉強法**: {task['study_method']}"

@@ -21,7 +21,8 @@
         "data/planner.db-*",
         "data/backups/**",
         "data/exports/**",
-        "data/state/**"
+        "data/state/**",
+        "data/recurring_rules.json"
       ],
       "deny_delete": [
         "index.html",
@@ -42,6 +43,8 @@
         "python3 scripts/notify.py*",
         "python3 scripts/intake.py*",
         "python3 scripts/roadmap.py*",
+        "python3 scripts/recurring.py*",
+        "python3 scripts/triage.py*",
         "python3 scripts/run_scheduled_slot.py*"
       ],
       "deny": [

@@ -206,6 +206,62 @@ CREATE TABLE IF NOT EXISTS study_notebook_sources (
     added_at TEXT NOT NULL,
     UNIQUE(roadmap_id, source_type, source_ref)
 );
+
+CREATE TABLE IF NOT EXISTS daily_achievement_logs (
+    log_date TEXT PRIMARY KEY,
+    completed_pomodoros INTEGER NOT NULL DEFAULT 0,
+    completed_minutes INTEGER NOT NULL DEFAULT 0,
+    completed_tasks_count INTEGER NOT NULL DEFAULT 0,
+    low_energy_completed INTEGER NOT NULL DEFAULT 0,
+    touched_goal INTEGER NOT NULL DEFAULT 0,
+    category_minutes_json TEXT NOT NULL DEFAULT '{}',
+    top_highlight TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_triage_sessions (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    carryover_count INTEGER NOT NULL DEFAULT 3,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK(status IN ('pending', 'applied', 'awaiting_deadline', 'awaiting_delete_confirm', 'dismissed')),
+    chosen_option TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_triage_task_status ON task_triage_sessions(task_id, status);
+
+CREATE TABLE IF NOT EXISTS recurring_occurrences (
+    occurrence_key TEXT PRIMARY KEY,
+    rule_id TEXT NOT NULL,
+    due_date TEXT NOT NULL,
+    task_id TEXT REFERENCES tasks(id),
+    generated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS estimation_history (
+    id TEXT PRIMARY KEY,
+    task_id TEXT UNIQUE NOT NULL REFERENCES tasks(id),
+    category TEXT NOT NULL,
+    item_type TEXT NOT NULL,
+    initial_estimated_pomodoros INTEGER NOT NULL,
+    actual_completed_pomodoros INTEGER NOT NULL,
+    ratio REAL NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_estimation_history_cat ON estimation_history(category, recorded_at);
+
+CREATE TABLE IF NOT EXISTS task_estimation_meta (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+    raw_estimated_pomodoros INTEGER NOT NULL,
+    calibrated_estimated_pomodoros INTEGER NOT NULL,
+    calibration_factor REAL NOT NULL DEFAULT 1.0,
+    calibration_basis TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -446,7 +502,10 @@ class PlannerDB:
                 "UPDATE tasks SET completed_pomodoros = ?, status = ?, updated_at = ? WHERE id = ?",
                 (new_completed, new_status, now_str, task_id),
             )
-        return self.get_task(task_id)  # type: ignore[return-value]
+        updated = self.get_task(task_id)
+        if updated and updated["status"] == "完了" and updated["completed_pomodoros"] > 0:
+            self.record_estimation_completion(updated)
+        return updated  # type: ignore[return-value]
 
     def set_task_notion_id(self, task_id: str, notion_page_id: str) -> None:
         with self.connect() as conn:
@@ -1285,6 +1344,311 @@ class PlannerDB:
             return [dict(r) for r in rows]
 
     # ------------------------------------------------------------------
+    # Streaks & Daily Achievement Logs
+    # ------------------------------------------------------------------
+    def upsert_achievement_log(self, log: dict[str, Any]) -> dict[str, Any]:
+        now_str = now_jst().isoformat()
+        cat_json = (
+            json.dumps(log.get("category_minutes", {}), ensure_ascii=False)
+            if isinstance(log.get("category_minutes"), dict)
+            else str(log.get("category_minutes_json", "{}"))
+        )
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO daily_achievement_logs (
+                    log_date, completed_pomodoros, completed_minutes, completed_tasks_count,
+                    low_energy_completed, touched_goal, category_minutes_json, top_highlight, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    log["log_date"],
+                    int(log.get("completed_pomodoros", 0)),
+                    int(log.get("completed_minutes", 0)),
+                    int(log.get("completed_tasks_count", 0)),
+                    int(bool(log.get("low_energy_completed", False))),
+                    int(bool(log.get("touched_goal", False))),
+                    cat_json,
+                    str(log.get("top_highlight", "")),
+                    now_str,
+                ),
+            )
+        return self.get_achievement_log(date.fromisoformat(log["log_date"]))  # type: ignore[return-value]
+
+    def get_achievement_log(self, log_date: date) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM daily_achievement_logs WHERE log_date = ?",
+                (log_date.isoformat(),),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["low_energy_completed"] = bool(d["low_energy_completed"])
+            d["touched_goal"] = bool(d["touched_goal"])
+            d["category_minutes"] = json.loads(d.get("category_minutes_json") or "{}")
+            return d
+
+    def list_achievement_logs(
+        self,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM daily_achievement_logs WHERE 1=1"
+        params: list[Any] = []
+        if start_date:
+            query += " AND log_date >= ?"
+            params.append(start_date.isoformat())
+        if end_date:
+            query += " AND log_date <= ?"
+            params.append(end_date.isoformat())
+        query += " ORDER BY log_date ASC"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["low_energy_completed"] = bool(d["low_energy_completed"])
+                d["touched_goal"] = bool(d["touched_goal"])
+                d["category_minutes"] = json.loads(d.get("category_minutes_json") or "{}")
+                out.append(d)
+            return out
+
+    # ------------------------------------------------------------------
+    # Chronic Postponement Triage Sessions
+    # ------------------------------------------------------------------
+    def get_active_triage_session(self, task_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT ts.*, t.title AS task_title, t.category, t.due_at, t.priority, t.status AS task_status
+                FROM task_triage_sessions ts
+                JOIN tasks t ON ts.task_id = t.id
+                WHERE ts.task_id = ? AND ts.status IN ('pending', 'awaiting_deadline', 'awaiting_delete_confirm')
+                ORDER BY ts.updated_at DESC
+                LIMIT 1
+                """,
+                (task_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def upsert_triage_session(
+        self,
+        task_id: str,
+        carryover_count: int,
+        status: str = "pending",
+        chosen_option: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        now_str = now_jst().isoformat()
+        existing = self.get_active_triage_session(task_id)
+        if existing:
+            with self.connect() as conn:
+                conn.execute(
+                    """
+                    UPDATE task_triage_sessions
+                    SET carryover_count = ?, status = ?, chosen_option = ?, note = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        max(existing["carryover_count"], int(carryover_count)),
+                        status,
+                        chosen_option or existing["chosen_option"],
+                        note or existing["note"],
+                        now_str,
+                        existing["id"],
+                    ),
+                )
+            with self.connect() as conn:
+                row = conn.execute(
+                    """
+                    SELECT ts.*, t.title AS task_title, t.category, t.due_at, t.priority, t.status AS task_status
+                    FROM task_triage_sessions ts JOIN tasks t ON ts.task_id = t.id
+                    WHERE ts.id = ?
+                    """,
+                    (existing["id"],),
+                ).fetchone()
+                return dict(row)
+
+        sid = f"tri_{uuid.uuid4().hex[:10]}"
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO task_triage_sessions (
+                    id, task_id, carryover_count, status, chosen_option, note, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (sid, task_id, int(carryover_count), status, chosen_option, note, now_str, now_str),
+            )
+            row = conn.execute(
+                """
+                SELECT ts.*, t.title AS task_title, t.category, t.due_at, t.priority, t.status AS task_status
+                FROM task_triage_sessions ts JOIN tasks t ON ts.task_id = t.id
+                WHERE ts.id = ?
+                """,
+                (sid,),
+            ).fetchone()
+            return dict(row)
+
+    def list_triage_sessions(
+        self,
+        statuses: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        query = """
+            SELECT ts.*, t.title AS task_title, t.category, t.due_at, t.priority,
+                   t.status AS task_status, t.estimated_pomodoros, t.completed_pomodoros
+            FROM task_triage_sessions ts
+            JOIN tasks t ON ts.task_id = t.id
+            WHERE 1=1
+        """
+        params: list[Any] = []
+        if statuses:
+            placeholders = ",".join("?" for _ in statuses)
+            query += f" AND ts.status IN ({placeholders})"
+            params.extend(statuses)
+        query += " ORDER BY ts.carryover_count DESC, ts.updated_at DESC"
+        with self.connect() as conn:
+            return [dict(r) for r in conn.execute(query, params).fetchall()]
+
+    def delete_task_safely(self, task_id: str, reason: str = "triage_delete") -> dict[str, Any]:
+        """Explicitly user-confirmed local deletion ONLY, always preceded by automatic backup."""
+        task = self.get_task(task_id)
+        if not task:
+            raise KeyError(f"Task not found: {task_id}")
+        backup_info = self.backup(reason=reason)
+        with self.connect() as conn:
+            conn.execute("UPDATE study_roadmaps SET task_id = NULL WHERE task_id = ?", (task_id,))
+            conn.execute("UPDATE recurring_occurrences SET task_id = NULL WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM daily_plans WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM task_triage_sessions WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM estimation_history WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM task_estimation_meta WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        self.export_dashboard_snapshot()
+        return {"deleted_task": task, "backup": backup_info}
+
+    # ------------------------------------------------------------------
+    # Recurring Task Occurrences (Deduplication)
+    # ------------------------------------------------------------------
+    def has_recurring_occurrence(self, occurrence_key: str) -> bool:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM recurring_occurrences WHERE occurrence_key = ? LIMIT 1",
+                (occurrence_key,),
+            ).fetchone()
+            return row is not None
+
+    def record_recurring_occurrence(
+        self,
+        occurrence_key: str,
+        rule_id: str,
+        due_date: str,
+        task_id: str,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO recurring_occurrences (
+                    occurrence_key, rule_id, due_date, task_id, generated_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (occurrence_key, rule_id, due_date, task_id, now_jst().isoformat()),
+            )
+
+    # ------------------------------------------------------------------
+    # Estimation Calibration History & Metadata
+    # ------------------------------------------------------------------
+    def save_task_estimation_meta(
+        self,
+        task_id: str,
+        raw_estimated_pomodoros: int,
+        calibrated_estimated_pomodoros: int,
+        calibration_factor: float = 1.0,
+        calibration_basis: str = "",
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO task_estimation_meta (
+                    task_id, raw_estimated_pomodoros, calibrated_estimated_pomodoros,
+                    calibration_factor, calibration_basis, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    max(1, int(raw_estimated_pomodoros)),
+                    max(1, int(calibrated_estimated_pomodoros)),
+                    float(calibration_factor),
+                    calibration_basis,
+                    now_jst().isoformat(),
+                ),
+            )
+
+    def get_task_estimation_meta(self, task_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM task_estimation_meta WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def record_estimation_completion(
+        self,
+        task: dict[str, Any],
+        initial_estimated_pomodoros: int | None = None,
+    ) -> dict[str, Any] | None:
+        actual = int(task.get("completed_pomodoros", 0))
+        if actual <= 0:
+            return None
+        meta = self.get_task_estimation_meta(task["id"])
+        initial = int(
+            initial_estimated_pomodoros
+            or (meta["raw_estimated_pomodoros"] if meta else task.get("estimated_pomodoros", 1))
+        )
+        initial = max(1, initial)
+        ratio = round(actual / initial, 4)
+        now_str = now_jst().isoformat()
+        eid = f"est_{uuid.uuid4().hex[:10]}"
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO estimation_history (
+                    id, task_id, category, item_type,
+                    initial_estimated_pomodoros, actual_completed_pomodoros, ratio, recorded_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(task_id) DO UPDATE SET
+                    actual_completed_pomodoros = excluded.actual_completed_pomodoros,
+                    ratio = excluded.ratio,
+                    recorded_at = excluded.recorded_at
+                """,
+                (eid, task["id"], task["category"], task["item_type"], initial, actual, ratio, now_str),
+            )
+            row = conn.execute(
+                "SELECT * FROM estimation_history WHERE task_id = ?",
+                (task["id"],),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_estimation_history(
+        self,
+        category: str | None = None,
+        item_type: str | None = None,
+        limit: int = 15,
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM estimation_history WHERE 1=1"
+        params: list[Any] = []
+        if category:
+            query += " AND category = ?"
+            params.append(category)
+        if item_type:
+            query += " AND item_type = ?"
+            params.append(item_type)
+        query += " ORDER BY recorded_at DESC LIMIT ?"
+        params.append(int(limit))
+        with self.connect() as conn:
+            return [dict(r) for r in conn.execute(query, params).fetchall()]
+
+    # ------------------------------------------------------------------
     # Phase-2 Web Dashboard Snapshot Export
     # ------------------------------------------------------------------
     def build_snapshot(self) -> dict[str, Any]:
@@ -1299,9 +1663,12 @@ class PlannerDB:
             roadmap_days = [dict(r) for r in conn.execute("SELECT * FROM study_roadmap_days ORDER BY plan_date ASC")]
             weak_points = [dict(r) for r in conn.execute("SELECT * FROM study_weak_points ORDER BY created_at ASC")]
             nb_sources = [dict(r) for r in conn.execute("SELECT * FROM study_notebook_sources ORDER BY added_at ASC")]
+            ach_logs = self.list_achievement_logs()
+            triage_sessions = self.list_triage_sessions()
+            est_history = [dict(r) for r in conn.execute("SELECT * FROM estimation_history ORDER BY recorded_at DESC")]
 
         return {
-            "schema_version": "1.1",
+            "schema_version": "1.2",
             "generated_at": now_jst().isoformat(),
             "timezone": "Asia/Tokyo",
             "summary": {
@@ -1311,6 +1678,8 @@ class PlannerDB:
                 "pending_clarifications": len(pending),
                 "active_roadmaps": sum(1 for r in roadmaps if r["status"] in ("未着手", "進行中")),
                 "unresolved_weak_points": sum(1 for w in weak_points if not w["resolved"]),
+                "pending_triage_tasks": sum(1 for s in triage_sessions if s["status"] in ("pending", "awaiting_deadline")),
+                "estimation_samples": len(est_history),
             },
             "tasks": tasks,
             "daily_plans": plans,
@@ -1322,6 +1691,9 @@ class PlannerDB:
             "study_roadmap_days": roadmap_days,
             "study_weak_points": weak_points,
             "study_notebook_sources": nb_sources,
+            "daily_achievement_logs": ach_logs,
+            "task_triage_sessions": triage_sessions,
+            "estimation_history": est_history,
         }
 
     def export_dashboard_snapshot(self, output_path: Path | None = None) -> Path:

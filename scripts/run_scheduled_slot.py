@@ -153,8 +153,14 @@ def run_slot(
         else:
             report["steps"]["calendar_sync"] = {"skipped": "calendar_not_configured"}
 
-    # 2. Discord Catch-up Poll (morning)
+    # 2. Recurring Tasks Auto-Generation & Discord Catch-up Poll (morning)
     if slot == "morning":
+        try:
+            from scripts.core.recurring import generate_due_recurring_tasks
+
+            report["steps"]["recurring_generate"] = generate_due_recurring_tasks(db, target_date=target_date)
+        except Exception as exc:
+            report["warnings"].append(f"recurring_generate: {exc}")
         try:
             report["steps"]["discord_catchup"] = _run_discord_catchup(db, dry_run=dry_run)
         except Exception as exc:

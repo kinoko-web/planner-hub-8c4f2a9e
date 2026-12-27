@@ -28,7 +28,7 @@ from scripts.sync_calendar import sync_calendars_readonly
 
 
 def run_demo() -> None:
-    demo_dir = DATA_DIR / "demo"
+    demo_dir = DATA_DIR / "demo" / "core"
     if demo_dir.exists():
         shutil.rmtree(demo_dir)
     demo_dir.mkdir(parents=True, exist_ok=True)
