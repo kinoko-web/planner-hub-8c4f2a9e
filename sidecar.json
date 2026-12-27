@@ -40,7 +40,9 @@
         "python3 scripts/sync_notion.py*",
         "python3 scripts/plan.py*",
         "python3 scripts/notify.py*",
-        "python3 scripts/intake.py*"
+        "python3 scripts/intake.py*",
+        "python3 scripts/roadmap.py*",
+        "python3 scripts/run_scheduled_slot.py*"
       ],
       "deny": [
         "rm *",
@@ -54,7 +56,9 @@
         "discord.com",
         "api.line.me",
         "caldav.icloud.com",
-        "*.icloud.com"
+        "*.icloud.com",
+        "notebook.googleapis.com",
+        "oauth2.googleapis.com"
       ],
       "calendar_readonly_only": true
     }

@@ -74,16 +74,18 @@
 ## 5. 決定論的スクリプト優先原則
 以下の計算・処理は LLM の暗算や手作業で行わず、必ず `scripts/` 配下の Python スクリプトを実行して結果を使用すること。
 - 残り日数・空き作業時間・ポモドーロ配分の計算（`scripts/plan.py`）
+- テスト勉強ハブの詳細周回計画・予備日配分・進捗再編成（`scripts/roadmap.py`）
 - 重複タスク判定・SQLite 登録・バックアップ（`scripts/intake.py`, `scripts/core/db.py`）
 - `.ics` / CalDAV の解析・繰り返し予定（RRULE）展開（`scripts/sync_calendar.py`）
-- Notion 同期・Discord/LINE への API 送信（`scripts/sync_notion.py`, `scripts/notify.py`）
+- Notion 同期・テスト勉強ハブ3階層更新・Discord/LINE/Gemini Notebook への API 送信（`scripts/sync_notion.py`, `scripts/roadmap.py`, `scripts/notify.py`）
 
 ---
 
 ## 6. 絶対禁止事項・安全対策
-1. **既存データの無断削除・アーカイブ禁止**: ローカル SQLite のレコード、Notion ページ、既存ファイル（特に PWA 関連）をユーザーの明示的許可なく削除・アーカイブしないこと。
+1. **既存データの無断削除・アーカイブ禁止**: ローカル SQLite のレコード、Notion ページ（DB①/DB②およびテスト勉強ハブ階層）、既存ファイル（特に PWA 関連）をユーザーの明示的許可なく削除・アーカイブしないこと。また既存 DB①・DB② のプロパティ構造を無断変更しないこと。
 2. **一括更新・変更前のバックアップ必須**: 一括同期や状態更新の前には必ず `data/backups/` へタイムスタンプ付きバックアップ（DBコピー＋JSONスナップショット）を保存すること。
 3. **iPhoneカレンダーへの書き込み禁止**: カレンダー連携は **完全読み取り専用（一方向）** とする。`PUT` / `POST` / `DELETE` / `MKCALENDAR` 等の書き込み操作は一切行わない。
 4. **LINE Notify の使用禁止**: サービス終了済みの LINE Notify は使用せず、必ず **LINE Messaging API**（`/v2/bot/message/push`）を使用する。
-5. **シークレット保護**: API トークン、Webhook URL、CalDAV App用パスワード、`.ics` 秘密URLはすべて `.env` に分離し、コード・ログ・Gitコミットに絶対に出力・保存しない。
-6. **Skills の活用**: 定型タスクは `.agents/skills/` 配下のスキル（`intake-task`, `plan-study`, `sync-calendar-readonly`, `daily-notify`）の手順に従って実行すること。
+5. **シークレット保護**: API トークン、Webhook URL、CalDAV App用パスワード、`.ics` 秘密URL、Gemini Notebook OAuth JSON/トークンはすべて `.env` または `data/state/`（`.gitignore` 対象）に分離し、コード・ログ・Gitコミットに絶対に出力・保存しない。
+6. **Skills の活用**: 定型タスクは `.agents/skills/` 配下のスキル（`intake-task`, `plan-study`, `study-roadmap`, `sync-calendar-readonly`, `daily-notify`）の手順に従って実行すること。
+7. **Gemini Notebook 公式範囲の遵守**: 公式 API（Public Preview / MCP）でサポートされる「ノートブック作成・ソース追加」のみを自動化し、未対応の質問・クイズ生成に非公式 Cookie ツールを使用しないこと。

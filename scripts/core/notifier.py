@@ -43,6 +43,7 @@ def build_morning_messages(
     missions: list[dict[str, Any]],
     overload_warnings: list[dict[str, Any]] | None = None,
     deadline_reminders: list[dict[str, Any]] | None = None,
+    roadmap_overlays: list[dict[str, Any]] | None = None,
 ) -> dict[str, str]:
     """Build 07:30 morning start notification for Discord and LINE Messaging API."""
     date_label = _fmt_date_ja(target_date)
@@ -108,6 +109,28 @@ def build_morning_messages(
         rem_section_discord = "\n\n🔔 **締切リマインド（4日以内・事前通知）**\n" + "\n".join(rem_d_lines)
         rem_section_line = "\n\n【締切リマインド(4日以内)】\n" + "\n".join(rem_l_lines)
 
+    rm_list = roadmap_overlays or []
+    rm_section_discord = ""
+    rm_section_line = ""
+    if rm_list:
+        rm_d_lines = []
+        rm_l_lines = []
+        for ov in rm_list[:4]:
+            tag = "🛟予備日" if ov["is_buffer_day"] else f"{ov['round_no']}周目"
+            nb_str = f"\n   ・Gemini Notebook: {ov['notebook_url']}" if ov.get("notebook_url") else ""
+            rm_d_lines.append(
+                f"- **{ov['subject_name']}**（{tag}｜テスト {ov['exam_date'][5:].replace('-', '/')}）\n"
+                f"   ・今日の範囲: **{ov['range_label']}**（目安 {ov['estimated_minutes']}分）\n"
+                f"   ・手順: {ov['study_procedure']}\n"
+                f"   ・疲れた日(25分): {ov['low_energy_menu']}{nb_str}"
+            )
+            rm_l_lines.append(
+                f"・{ov['subject_name']}({tag}): {ov['range_label']}({ov['estimated_minutes']}分)\n"
+                f"  手順: {ov['study_procedure']}"
+            )
+        rm_section_discord = "\n\n📖 **テスト勉強ハブ：今日の詳細範囲**\n" + "\n".join(rm_d_lines)
+        rm_section_line = "\n\n【テスト勉強ハブ(今日の範囲)】\n" + "\n".join(rm_l_lines)
+
     warn_lines = [f"⚠️ {w['message']}" for w in (overload_warnings or [])]
     warn_section = ("\n\n" + "\n".join(warn_lines)) if warn_lines else ""
 
@@ -118,6 +141,7 @@ def build_morning_messages(
         + f"\n⚙️ 固定ルール: {_format_fixed_rules_line(target_date)}\n"
         f"⏱️ 本日の作業キャパ: **{avail_pomos}ポモ（{avail_mins}分）**｜空き枠: {slot_summary}"
         + rem_section_discord
+        + rm_section_discord
         + f"\n\n{first_block_discord}\n\n"
         f"📚 **今日の勉強ミッション**\n"
         + "\n".join(mission_lines_discord)
@@ -131,6 +155,7 @@ def build_morning_messages(
         + f"\n作業キャパ: {avail_pomos}ポモ({avail_mins}分)\n"
         f"空き枠: {slot_summary}"
         + rem_section_line
+        + rm_section_line
         + f"\n\n{first_block_line}\n\n"
         f"【今日のミッション】\n"
         + "\n".join(mission_lines_line)

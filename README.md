@@ -220,5 +220,52 @@ python3 scripts/notify.py --slot night --channel both --dry-run
 
 ## 9. Phase 2（自分専用Webダッシュボード）への拡張方法
 
-- すべての更新処理のたびに、ローカル SQLite から統一スキーマの JSON スナップショット `data/exports/dashboard_snapshot.json`（`tasks`, `daily_plans`, `calendar_events`, `daily_availability`, `pending_clarifications`, `summary`）が自動生成されます。
-- コアロジック（`scripts/core/`）は Notion / Discord / LINE から完全に分離されているため、将来 FastAPI や既存の [index.html](index.html) に接続する際も、`intake_memo()` / `generate_study_plan()` / `build_evening_check()` をそのまま再利用できます。
+- すべての更新処理のたびに、ローカル SQLite から統一スキーマの JSON スナップショット `data/exports/dashboard_snapshot.json`（`tasks`, `daily_plans`, `calendar_events`, `daily_availability`, `pending_clarifications`, `study_roadmaps`, `study_roadmap_days`, `study_weak_points`, `summary`）が自動生成されます。
+- コアロジック（`scripts/core/`）は Notion / Discord / LINE から完全に分離されているため、将来 FastAPI や既存の [index.html](index.html) に接続する際も、`intake_memo()` / `generate_study_plan()` / `create_or_update_roadmap()` をそのまま再利用できます。
+
+---
+
+## 10. 詳細テスト勉強計画（`study-roadmap`）＆テスト勉強ハブ＆Gemini Notebook 連携
+
+既存の Notion 2DB（`タスク＆勉強マスター` / `日別ミッション＆ログ`）の構造は一切変更せず、科目ごとの詳細ロードマップと Notion 3階層ページを自動生成できます。
+
+### A. Notion「テスト勉強ハブ」の設定
+1. Notion に空のページ **`テスト勉強ハブ`** を1枚作成し、右上メニュー `...` → **接続（Connections）** から既存のインテグレーションを追加します。
+2. ページ URL 末尾の 32桁 ID を `.env` の `NOTION_STUDY_HUB_PAGE_ID=` に記入します（既存の親ページ配下に自動作成したい場合は `NOTION_ROOT_PAGE_ID=` でも可）。
+3. 以下のコマンドで `テスト勉強ハブ → 2026後期 → 音響信号処理` の3階層と5ブロック（基本情報・周回プラン・到達ゴール・日毎テーブル・×印＆確認テストプロンプト）が自動生成されます：
+
+```bash
+python3 scripts/roadmap.py create \
+  --term "2026後期" \
+  --subject "音響信号処理" \
+  --exam-date "2027-01-18" \
+  --total-units 120 \
+  --unit-type page \
+  --rounds 3 \
+  --goal "過去問8割以上＆フーリエ変換を自力導出" \
+  --sync-notion
+```
+
+### B. Discord からの進捗・つまずき（×印）・低エネルギー日モード
+常駐 Bot が動いていれば、普段の Discord チャンネルに以下を送るだけで自動反映＆残り日割りの再編成＆Notion 科目ページ更新が行われます：
+- 進捗報告：`音響信号処理 P.18まで終わった`（登録中が1科目だけなら `P.18まで終わった` でもOK）
+- つまずき・×印メモ：`音響信号処理 問5が無理だった` → ×印リスト追記＋Gemini Notebook にそのまま貼れる解説プロンプトを即返信
+- 疲れた日の省エネ切替：`今日は疲れた` → 本日を25分以内の最低限メニューへ縮小し、残りを翌日以降へ自動再配分
+
+### C. Gemini Notebook（旧NotebookLM）公式 API / MCP 連携（オプション）
+- **未設定でも問題なく動作**します（手動で `--notebook-url "https://notebook.google/notebook/..."` を渡せば Notion リンク＆ワンクリックコピー用プロンプトが使えます）。
+- 自動でノートブック作成＆Web/YouTube/テキスト/PDF 追加まで行いたい場合（個人Googleアカウント・Public Preview 無料）：
+  1. Google Auth Platform（Personal モード）でデスクトップ OAuth クライアント JSON を取得し、`data/state/gemini_notebook_client_secret.json` へ配置（`.gitignore` 対象）。
+  2. Google Cloud コンソールで **Gemini Notebook API** を有効化。
+  3. 初回認証を実行：
+     ```bash
+     python3 scripts/roadmap.py auth-notebook
+     ```
+  4. 科目作成時に `--create-notebook` を付けるとノートブックが自動作成され、以降 `python3 scripts/roadmap.py add-source --subject "音響信号処理" --type file --file slides.pdf` 等で資料を追加できます。
+- **公式 MCP サーバー**（`https://notebook.googleapis.com/mcp`）を使うクライアントから直接接続して利用することも可能です。
+- 質問応答・確認テスト生成は公式 Public Preview API 未対応のため非公式ハックは行わず、Notion 科目ページ内に配置した **ワンクリックコピー用プロンプト（Codeブロック）** からすぐ実行できる設計にしています。
+
+### D. テスト勉強ハブ E2E デモ（外部API送信なし）
+```bash
+python3 scripts/run_roadmap_demo.py
+```

@@ -1,0 +1,38 @@
+{
+  "default_rounds": 3,
+  "round_day_ratios": {
+    "1": [1.0],
+    "2": [0.65, 0.35],
+    "3": [0.50, 0.30, 0.20]
+  },
+  "weekly_buffer_weekday": 6,
+  "pre_exam_buffer_days_before": 2,
+  "min_study_days_for_weekly_buffer": 6,
+  "min_study_days_for_pre_exam_buffer": 4,
+  "minutes_per_unit": {
+    "page": 4,
+    "problem": 8,
+    "chapter": 45
+  },
+  "round_speed_multiplier": {
+    "1": 1.0,
+    "2": 0.65,
+    "3": 0.5
+  },
+  "low_energy_max_minutes": 25,
+  "low_energy_unit_fraction": 0.25,
+  "round_templates": {
+    "1": {
+      "title": "1周目：全体把握＆基礎定着",
+      "procedure": "定義・公式・用語の意味を確認し、例題や重要箇所を自分の言葉でトレース。解けない問題は印（×）を付けて10分で切り上げ先へ進む。"
+    },
+    "2": {
+      "title": "2周目：自力演習＆×印抽出",
+      "procedure": "解答を見ずに自力で問題・要約を再現。手が止まった箇所や計算ミスした問題をすべて×印メモへ登録し、翌日以降に再挑戦する。"
+    },
+    "3": {
+      "title": "3周目：×印集中潰し＆過去問通し",
+      "procedure": "つまずき・×印リストを優先的に白紙再現し、仕上げに時間制限付きで過去問・総合演習を通して得点感覚を固める。"
+    }
+  }
+}

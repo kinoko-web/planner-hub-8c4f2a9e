@@ -79,7 +79,14 @@ def main() -> None:
             if ref_match:
                 res = resolve_pending_due(db, ref_match.group(1), content)
             else:
-                res = intake_memo(db, raw_text=content, source="Discord", source_ref=msg_id)
+                from scripts.core.roadmap_feedback import detect_and_handle_feedback
+
+                fb = detect_and_handle_feedback(db, content)
+                if fb.get("matched"):
+                    res = {"status": f"roadmap_{fb.get('action')}", "reply": fb.get("reply")}
+                    registered_any = True
+                else:
+                    res = intake_memo(db, raw_text=content, source="Discord", source_ref=msg_id)
 
         if res.get("status") == "registered":
             registered_any = True

@@ -82,6 +82,14 @@ def load_study_methods_config() -> dict[str, Any]:
     return load_json_config("study_methods.json")
 
 
+def load_roadmap_rules() -> dict[str, Any]:
+    return load_json_config("roadmap_rules.json")
+
+
+def load_notebook_prompts_config() -> dict[str, Any]:
+    return load_json_config("notebook_prompts.json")
+
+
 def now_jst() -> datetime:
     """Return current timezone-aware datetime in Asia/Tokyo."""
     return datetime.now(JST)

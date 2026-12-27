@@ -76,13 +76,33 @@ def _sync_plan_and_notion(db: PlannerDB) -> str:
         return "\n⚠️ ローカル登録は完了しましたが、Notion同期は次回定期同期で再試行します。"
 
 
+def _sync_study_hub_pages(db: PlannerDB, roadmap_ids: list[str]) -> str:
+    """Push updated subject pages to Notion Study Hub if configured."""
+    if not _is_configured("NOTION_API_TOKEN"):
+        return ""
+    if not (_is_configured("NOTION_STUDY_HUB_PAGE_ID") or _is_configured("NOTION_ROOT_PAGE_ID")):
+        return ""
+    from scripts.adapters.notion_study_hub import sync_roadmap_to_notion_hub
+
+    synced = 0
+    for rid in roadmap_ids:
+        try:
+            sync_roadmap_to_notion_hub(db, rid, dry_run=False)
+            synced += 1
+        except Exception as exc:
+            print(f"[{now_jst().isoformat()}] Notion Study Hub sync warning ({rid}): {exc}", flush=True)
+    return "\n🔄 Notion「テスト勉強ハブ」科目ページも更新しました。" if synced else ""
+
+
 def _process_text_sync(
     db: PlannerDB,
     message_id: str,
     content: str,
     ref_content: str | None = None,
 ) -> dict[str, object]:
-    """Run deterministic intake + replan + optional Notion push synchronously (for worker thread)."""
+    """Run roadmap feedback OR deterministic intake + replan + optional Notion push synchronously."""
+    from scripts.core.roadmap_feedback import detect_and_handle_feedback
+
     clarify_match = re.match(r"^(in_[a-f0-9]{10})\s+(.+)$", content)
     if clarify_match:
         res = resolve_pending_due(db, clarify_match.group(1), clarify_match.group(2))
@@ -91,6 +111,16 @@ def _process_text_sync(
         if ref_match:
             res = resolve_pending_due(db, ref_match.group(1), content)
         else:
+            # Check for exam roadmap progress / ×-mark / low-energy feedback first
+            fb = detect_and_handle_feedback(db, content)
+            if fb.get("matched"):
+                reply = str(fb.get("reply", ""))
+                if fb.get("should_sync_notion_hub") and fb.get("roadmap_ids"):
+                    hub_note = _sync_study_hub_pages(db, list(fb["roadmap_ids"]))
+                    plan_note = _sync_plan_and_notion(db)
+                    reply = reply + hub_note + plan_note
+                return {"status": f"roadmap_{fb.get('action')}", "reply": reply}
+
             res = intake_memo(db, raw_text=content, source="Discord", source_ref=message_id)
 
     if res.get("status") == "registered":

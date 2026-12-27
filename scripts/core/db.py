@@ -124,6 +124,88 @@ CREATE TABLE IF NOT EXISTS notification_logs (
 
 CREATE INDEX IF NOT EXISTS idx_notification_slot_date
     ON notification_logs(slot, target_date, channel, dry_run);
+
+CREATE TABLE IF NOT EXISTS study_hub_nodes (
+    id TEXT PRIMARY KEY,
+    node_type TEXT NOT NULL CHECK(node_type IN ('hub', 'term', 'subject')),
+    node_key TEXT UNIQUE NOT NULL,
+    parent_node_id TEXT,
+    term_name TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    notion_page_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS study_roadmaps (
+    id TEXT PRIMARY KEY,
+    term_name TEXT NOT NULL,
+    subject_name TEXT NOT NULL,
+    task_id TEXT REFERENCES tasks(id),
+    exam_date TEXT NOT NULL,
+    goal_text TEXT NOT NULL DEFAULT '',
+    unit_type TEXT NOT NULL DEFAULT 'page' CHECK(unit_type IN ('page', 'problem', 'chapter')),
+    total_units INTEGER NOT NULL,
+    current_unit INTEGER NOT NULL DEFAULT 0,
+    current_round INTEGER NOT NULL DEFAULT 1,
+    rounds_count INTEGER NOT NULL DEFAULT 3,
+    round_plan_json TEXT NOT NULL DEFAULT '[]',
+    goals_json TEXT NOT NULL DEFAULT '[]',
+    notebook_id TEXT NOT NULL DEFAULT '',
+    notebook_url TEXT NOT NULL DEFAULT '',
+    hub_subject_node_id TEXT,
+    notion_page_id TEXT,
+    status TEXT NOT NULL DEFAULT '進行中' CHECK(status IN ('未着手', '進行中', '完了', '保留')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(term_name, subject_name)
+);
+
+CREATE TABLE IF NOT EXISTS study_roadmap_days (
+    id TEXT PRIMARY KEY,
+    roadmap_id TEXT NOT NULL REFERENCES study_roadmaps(id),
+    plan_date TEXT NOT NULL,
+    round_no INTEGER NOT NULL DEFAULT 1,
+    range_start INTEGER,
+    range_end INTEGER,
+    range_label TEXT NOT NULL DEFAULT '',
+    study_procedure TEXT NOT NULL DEFAULT '',
+    estimated_minutes INTEGER NOT NULL DEFAULT 0,
+    is_buffer_day INTEGER NOT NULL DEFAULT 0,
+    low_energy_menu TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '予定'
+        CHECK(status IN ('予定', '進行中', '完了', '一部残し', 'スキップ')),
+    actual_end_unit INTEGER,
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE(roadmap_id, plan_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_roadmap_days_date ON study_roadmap_days(plan_date);
+
+CREATE TABLE IF NOT EXISTS study_weak_points (
+    id TEXT PRIMARY KEY,
+    roadmap_id TEXT NOT NULL REFERENCES study_roadmaps(id),
+    item_label TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    resolved INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_weak_points_roadmap ON study_weak_points(roadmap_id);
+
+CREATE TABLE IF NOT EXISTS study_notebook_sources (
+    id TEXT PRIMARY KEY,
+    roadmap_id TEXT NOT NULL REFERENCES study_roadmaps(id),
+    source_type TEXT NOT NULL CHECK(source_type IN ('web', 'youtube', 'text', 'file')),
+    display_name TEXT NOT NULL,
+    source_ref TEXT NOT NULL,
+    remote_source_name TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'added',
+    added_at TEXT NOT NULL,
+    UNIQUE(roadmap_id, source_type, source_ref)
+);
 """
 
 
@@ -787,6 +869,422 @@ class PlannerDB:
             )
 
     # ------------------------------------------------------------------
+    # Study Hub Nodes & Detailed Study Roadmaps
+    # ------------------------------------------------------------------
+    def get_hub_node(self, node_key: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM study_hub_nodes WHERE node_key = ?", (node_key,)).fetchone()
+            return dict(row) if row else None
+
+    def upsert_hub_node(
+        self,
+        node_type: str,
+        node_key: str,
+        title: str,
+        term_name: str = "",
+        parent_node_id: str | None = None,
+        notion_page_id: str | None = None,
+    ) -> dict[str, Any]:
+        now_str = now_jst().isoformat()
+        existing = self.get_hub_node(node_key)
+        if existing:
+            with self.connect() as conn:
+                conn.execute(
+                    """
+                    UPDATE study_hub_nodes
+                    SET title = ?, term_name = ?, parent_node_id = COALESCE(?, parent_node_id),
+                        notion_page_id = COALESCE(?, notion_page_id), updated_at = ?
+                    WHERE node_key = ?
+                    """,
+                    (title, term_name, parent_node_id, notion_page_id, now_str, node_key),
+                )
+            return self.get_hub_node(node_key)  # type: ignore[return-value]
+
+        node_id = f"hub_{uuid.uuid4().hex[:10]}"
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO study_hub_nodes (
+                    id, node_type, node_key, parent_node_id, term_name, title,
+                    notion_page_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (node_id, node_type, node_key, parent_node_id, term_name, title, notion_page_id, now_str, now_str),
+            )
+        return self.get_hub_node(node_key)  # type: ignore[return-value]
+
+    @staticmethod
+    def _row_to_roadmap(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        try:
+            d["round_plan"] = json.loads(d.get("round_plan_json") or "[]")
+        except json.JSONDecodeError:
+            d["round_plan"] = []
+        try:
+            d["goals"] = json.loads(d.get("goals_json") or "[]")
+        except json.JSONDecodeError:
+            d["goals"] = []
+        return d
+
+    def get_roadmap(self, roadmap_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM study_roadmaps WHERE id = ?", (roadmap_id,)).fetchone()
+            return self._row_to_roadmap(row) if row else None
+
+    def find_roadmap_by_subject(self, subject_name: str, term_name: str | None = None) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            if term_name:
+                row = conn.execute(
+                    "SELECT * FROM study_roadmaps WHERE term_name = ? AND subject_name = ?",
+                    (term_name, subject_name),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT * FROM study_roadmaps
+                    WHERE subject_name = ?
+                    ORDER BY CASE WHEN status = '進行中' THEN 0 ELSE 1 END, updated_at DESC
+                    LIMIT 1
+                    """,
+                    (subject_name,),
+                ).fetchone()
+            return self._row_to_roadmap(row) if row else None
+
+    def list_roadmaps(self, statuses: list[str] | None = None, term_name: str | None = None) -> list[dict[str, Any]]:
+        query = "SELECT * FROM study_roadmaps WHERE 1=1"
+        params: list[Any] = []
+        if statuses:
+            placeholders = ",".join("?" for _ in statuses)
+            query += f" AND status IN ({placeholders})"
+            params.extend(statuses)
+        if term_name:
+            query += " AND term_name = ?"
+            params.append(term_name)
+        query += " ORDER BY exam_date ASC, subject_name ASC"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            return [self._row_to_roadmap(r) for r in rows]
+
+    def upsert_roadmap(self, data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        now_str = now_jst().isoformat()
+        existing = None
+        if data.get("id"):
+            existing = self.get_roadmap(data["id"])
+        if not existing and data.get("term_name") and data.get("subject_name"):
+            existing = self.find_roadmap_by_subject(data["subject_name"], data["term_name"])
+
+        if existing:
+            rid = existing["id"]
+            merged = {**existing, **{k: v for k, v in data.items() if v is not None}}
+            rp_json = (
+                json.dumps(merged["round_plan"], ensure_ascii=False)
+                if "round_plan" in merged
+                else existing["round_plan_json"]
+            )
+            goals_json = (
+                json.dumps(merged["goals"], ensure_ascii=False)
+                if "goals" in merged
+                else existing["goals_json"]
+            )
+            with self.connect() as conn:
+                conn.execute(
+                    """
+                    UPDATE study_roadmaps SET
+                        task_id = ?, exam_date = ?, goal_text = ?, unit_type = ?,
+                        total_units = ?, current_unit = ?, current_round = ?, rounds_count = ?,
+                        round_plan_json = ?, goals_json = ?, notebook_id = ?, notebook_url = ?,
+                        hub_subject_node_id = ?, notion_page_id = ?, status = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        merged.get("task_id"),
+                        merged["exam_date"],
+                        merged.get("goal_text", ""),
+                        merged.get("unit_type", "page"),
+                        int(merged["total_units"]),
+                        int(merged.get("current_unit", 0)),
+                        int(merged.get("current_round", 1)),
+                        int(merged.get("rounds_count", 3)),
+                        rp_json,
+                        goals_json,
+                        merged.get("notebook_id", ""),
+                        merged.get("notebook_url", ""),
+                        merged.get("hub_subject_node_id"),
+                        merged.get("notion_page_id"),
+                        merged.get("status", "進行中"),
+                        now_str,
+                        rid,
+                    ),
+                )
+            return self.get_roadmap(rid), False  # type: ignore[return-value]
+
+        rid = data.get("id") or f"rm_{uuid.uuid4().hex[:10]}"
+        rp_json = json.dumps(data.get("round_plan", []), ensure_ascii=False)
+        goals_json = json.dumps(data.get("goals", []), ensure_ascii=False)
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO study_roadmaps (
+                    id, term_name, subject_name, task_id, exam_date, goal_text,
+                    unit_type, total_units, current_unit, current_round, rounds_count,
+                    round_plan_json, goals_json, notebook_id, notebook_url,
+                    hub_subject_node_id, notion_page_id, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rid,
+                    data["term_name"],
+                    data["subject_name"],
+                    data.get("task_id"),
+                    data["exam_date"],
+                    data.get("goal_text", ""),
+                    data.get("unit_type", "page"),
+                    int(data["total_units"]),
+                    int(data.get("current_unit", 0)),
+                    int(data.get("current_round", 1)),
+                    int(data.get("rounds_count", 3)),
+                    rp_json,
+                    goals_json,
+                    data.get("notebook_id", ""),
+                    data.get("notebook_url", ""),
+                    data.get("hub_subject_node_id"),
+                    data.get("notion_page_id"),
+                    data.get("status", "進行中"),
+                    now_str,
+                    now_str,
+                ),
+            )
+        return self.get_roadmap(rid), True  # type: ignore[return-value]
+
+    def replace_roadmap_days_from(
+        self,
+        roadmap_id: str,
+        from_date: date,
+        days_rows: list[dict[str, Any]],
+        preserve_completed: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Upsert roadmap day rows from `from_date` onward while preserving completed past logs."""
+        now_str = now_jst().isoformat()
+        with self.connect() as conn:
+            if preserve_completed:
+                conn.execute(
+                    """
+                    DELETE FROM study_roadmap_days
+                    WHERE roadmap_id = ? AND plan_date >= ? AND status IN ('予定', '進行中')
+                    """,
+                    (roadmap_id, from_date.isoformat()),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM study_roadmap_days WHERE roadmap_id = ? AND plan_date >= ?",
+                    (roadmap_id, from_date.isoformat()),
+                )
+
+            for row in days_rows:
+                existing = conn.execute(
+                    "SELECT id, status FROM study_roadmap_days WHERE roadmap_id = ? AND plan_date = ?",
+                    (roadmap_id, row["plan_date"]),
+                ).fetchone()
+                if existing and preserve_completed and existing["status"] in ("完了", "一部残し", "スキップ"):
+                    continue
+                if existing:
+                    conn.execute(
+                        """
+                        UPDATE study_roadmap_days SET
+                            round_no = ?, range_start = ?, range_end = ?, range_label = ?,
+                            study_procedure = ?, estimated_minutes = ?, is_buffer_day = ?,
+                            low_energy_menu = ?, status = ?, actual_end_unit = ?, note = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            int(row["round_no"]),
+                            row.get("range_start"),
+                            row.get("range_end"),
+                            row.get("range_label", ""),
+                            row.get("study_procedure", ""),
+                            int(row.get("estimated_minutes", 0)),
+                            int(bool(row.get("is_buffer_day", False))),
+                            row.get("low_energy_menu", ""),
+                            row.get("status", "予定"),
+                            row.get("actual_end_unit"),
+                            row.get("note", ""),
+                            now_str,
+                            existing["id"],
+                        ),
+                    )
+                else:
+                    did = f"rmd_{uuid.uuid4().hex[:10]}"
+                    conn.execute(
+                        """
+                        INSERT INTO study_roadmap_days (
+                            id, roadmap_id, plan_date, round_no, range_start, range_end,
+                            range_label, study_procedure, estimated_minutes, is_buffer_day,
+                            low_energy_menu, status, actual_end_unit, note, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            did,
+                            roadmap_id,
+                            row["plan_date"],
+                            int(row["round_no"]),
+                            row.get("range_start"),
+                            row.get("range_end"),
+                            row.get("range_label", ""),
+                            row.get("study_procedure", ""),
+                            int(row.get("estimated_minutes", 0)),
+                            int(bool(row.get("is_buffer_day", False))),
+                            row.get("low_energy_menu", ""),
+                            row.get("status", "予定"),
+                            row.get("actual_end_unit"),
+                            row.get("note", ""),
+                            now_str,
+                        ),
+                    )
+        return self.list_roadmap_days(roadmap_id)
+
+    def list_roadmap_days(
+        self,
+        roadmap_id: str | None = None,
+        plan_date: date | None = None,
+    ) -> list[dict[str, Any]]:
+        query = """
+            SELECT d.*, r.term_name, r.subject_name, r.exam_date, r.goal_text,
+                   r.unit_type, r.total_units, r.task_id, r.notebook_url, r.notion_page_id AS subject_notion_page_id
+            FROM study_roadmap_days d
+            JOIN study_roadmaps r ON d.roadmap_id = r.id
+            WHERE 1=1
+        """
+        params: list[Any] = []
+        if roadmap_id:
+            query += " AND d.roadmap_id = ?"
+            params.append(roadmap_id)
+        if plan_date:
+            query += " AND d.plan_date = ?"
+            params.append(plan_date.isoformat())
+        query += " ORDER BY d.plan_date ASC, r.exam_date ASC"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["is_buffer_day"] = bool(d["is_buffer_day"])
+                out.append(d)
+            return out
+
+    def update_roadmap_day(
+        self,
+        roadmap_id: str,
+        plan_date: date,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        allowed = {
+            "round_no", "range_start", "range_end", "range_label", "study_procedure",
+            "estimated_minutes", "is_buffer_day", "low_energy_menu", "status",
+            "actual_end_unit", "note",
+        }
+        filtered = {k: v for k, v in updates.items() if k in allowed}
+        if not filtered:
+            return None
+        if "is_buffer_day" in filtered:
+            filtered["is_buffer_day"] = int(bool(filtered["is_buffer_day"]))
+        filtered["updated_at"] = now_jst().isoformat()
+        set_clause = ", ".join(f"{k} = ?" for k in filtered)
+        vals = list(filtered.values()) + [roadmap_id, plan_date.isoformat()]
+        with self.connect() as conn:
+            conn.execute(
+                f"UPDATE study_roadmap_days SET {set_clause} WHERE roadmap_id = ? AND plan_date = ?",
+                vals,
+            )
+        rows = self.list_roadmap_days(roadmap_id=roadmap_id, plan_date=plan_date)
+        return rows[0] if rows else None
+
+    def add_weak_point(self, roadmap_id: str, item_label: str, detail: str = "") -> dict[str, Any]:
+        now_str = now_jst().isoformat()
+        with self.connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM study_weak_points WHERE roadmap_id = ? AND item_label = ?",
+                (roadmap_id, item_label.strip()),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    "UPDATE study_weak_points SET detail = ?, resolved = 0, updated_at = ? WHERE id = ?",
+                    (detail or existing["detail"], now_str, existing["id"]),
+                )
+                row = conn.execute("SELECT * FROM study_weak_points WHERE id = ?", (existing["id"],)).fetchone()
+                d = dict(row)
+                d["resolved"] = bool(d["resolved"])
+                return d
+
+            wid = f"wp_{uuid.uuid4().hex[:10]}"
+            conn.execute(
+                """
+                INSERT INTO study_weak_points (id, roadmap_id, item_label, detail, resolved, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 0, ?, ?)
+                """,
+                (wid, roadmap_id, item_label.strip(), detail.strip(), now_str, now_str),
+            )
+            row = conn.execute("SELECT * FROM study_weak_points WHERE id = ?", (wid,)).fetchone()
+            d = dict(row)
+            d["resolved"] = bool(d["resolved"])
+            return d
+
+    def list_weak_points(self, roadmap_id: str, include_resolved: bool = True) -> list[dict[str, Any]]:
+        query = "SELECT * FROM study_weak_points WHERE roadmap_id = ?"
+        params: list[Any] = [roadmap_id]
+        if not include_resolved:
+            query += " AND resolved = 0"
+        query += " ORDER BY resolved ASC, created_at ASC"
+        with self.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["resolved"] = bool(d["resolved"])
+                out.append(d)
+            return out
+
+    def record_notebook_source(
+        self,
+        roadmap_id: str,
+        source_type: str,
+        display_name: str,
+        source_ref: str,
+        remote_source_name: str = "",
+        state: str = "added",
+    ) -> dict[str, Any]:
+        now_str = now_jst().isoformat()
+        sid = f"nbs_{uuid.uuid4().hex[:10]}"
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO study_notebook_sources (
+                    id, roadmap_id, source_type, display_name, source_ref,
+                    remote_source_name, state, added_at
+                ) VALUES (
+                    COALESCE((SELECT id FROM study_notebook_sources WHERE roadmap_id = ? AND source_type = ? AND source_ref = ?), ?),
+                    ?, ?, ?, ?, ?, ?, ?
+                )
+                """,
+                (
+                    roadmap_id, source_type, source_ref, sid,
+                    roadmap_id, source_type, display_name, source_ref, remote_source_name, state, now_str,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM study_notebook_sources WHERE roadmap_id = ? AND source_type = ? AND source_ref = ?",
+                (roadmap_id, source_type, source_ref),
+            ).fetchone()
+            return dict(row)
+
+    def list_notebook_sources(self, roadmap_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM study_notebook_sources WHERE roadmap_id = ? ORDER BY added_at ASC",
+                (roadmap_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
     # Phase-2 Web Dashboard Snapshot Export
     # ------------------------------------------------------------------
     def build_snapshot(self) -> dict[str, Any]:
@@ -796,9 +1294,14 @@ class PlannerDB:
             events = [dict(r) for r in conn.execute("SELECT * FROM calendar_events ORDER BY start_at ASC")]
             avails = [dict(r) for r in conn.execute("SELECT * FROM daily_availability ORDER BY plan_date ASC")]
             pending = self.list_pending_clarifications()
+            hub_nodes = [dict(r) for r in conn.execute("SELECT * FROM study_hub_nodes ORDER BY created_at ASC")]
+            roadmaps = [self._row_to_roadmap(r) for r in conn.execute("SELECT * FROM study_roadmaps ORDER BY exam_date ASC")]
+            roadmap_days = [dict(r) for r in conn.execute("SELECT * FROM study_roadmap_days ORDER BY plan_date ASC")]
+            weak_points = [dict(r) for r in conn.execute("SELECT * FROM study_weak_points ORDER BY created_at ASC")]
+            nb_sources = [dict(r) for r in conn.execute("SELECT * FROM study_notebook_sources ORDER BY added_at ASC")]
 
         return {
-            "schema_version": "1.0",
+            "schema_version": "1.1",
             "generated_at": now_jst().isoformat(),
             "timezone": "Asia/Tokyo",
             "summary": {
@@ -806,12 +1309,19 @@ class PlannerDB:
                 "active_tasks": sum(1 for t in tasks if t["status"] in ("未着手", "進行中")),
                 "completed_tasks": sum(1 for t in tasks if t["status"] == "完了"),
                 "pending_clarifications": len(pending),
+                "active_roadmaps": sum(1 for r in roadmaps if r["status"] in ("未着手", "進行中")),
+                "unresolved_weak_points": sum(1 for w in weak_points if not w["resolved"]),
             },
             "tasks": tasks,
             "daily_plans": plans,
             "calendar_events": events,
             "daily_availability": avails,
             "pending_clarifications": pending,
+            "study_hub_nodes": hub_nodes,
+            "study_roadmaps": roadmaps,
+            "study_roadmap_days": roadmap_days,
+            "study_weak_points": weak_points,
+            "study_notebook_sources": nb_sources,
         }
 
     def export_dashboard_snapshot(self, output_path: Path | None = None) -> Path:

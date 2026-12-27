@@ -324,9 +324,22 @@ def generate_study_plan(
                 first_step_tid = t["id"]
                 break
 
+        from .roadmap_planner import build_today_roadmap_overlays
+
+        day_overlays = build_today_roadmap_overlays(db, day)
+        overlay_by_task = {ov["task_id"]: ov for ov in day_overlays if ov.get("task_id")}
+
         for tid, alloc in day_allocs.items():
             t = task_by_id[tid]
             guide = build_daily_study_guide(t, alloc, day_rem_days.get(tid))
+            matched_ov = overlay_by_task.get(tid)
+            if not matched_ov:
+                for ov in day_overlays:
+                    if ov["subject_name"] in t["title"]:
+                        matched_ov = ov
+                        break
+            if matched_ov:
+                guide = f"{matched_ov['daily_guide_line']} ／ 省エネ案: {matched_ov['low_energy_menu']}"
             generated_plans.append(
                 {
                     "mission_key": f"{day.isoformat()}::{tid}",
