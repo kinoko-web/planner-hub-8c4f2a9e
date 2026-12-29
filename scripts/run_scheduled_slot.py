@@ -27,6 +27,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.adapters.discord_client import fetch_channel_messages, send_channel_reply
 from scripts.adapters.notion_client import (
+    pull_daily_plans_from_notion,
     pull_tasks_from_notion,
     push_daily_plans_to_notion,
     push_tasks_to_notion,
@@ -177,6 +178,16 @@ def run_slot(
             report["steps"]["notion_pull"] = pull_tasks_from_notion(db, dry_run=dry_run)
         except Exception as exc:
             report["warnings"].append(f"notion_pull: {exc}")
+        if notion_daily_ready:
+            try:
+                report["steps"]["notion_pull_daily"] = pull_daily_plans_from_notion(
+                    db,
+                    start_date=target_date - timedelta(days=2),
+                    end_date=target_date + timedelta(days=6),
+                    dry_run=dry_run,
+                )
+            except Exception as exc:
+                report["warnings"].append(f"notion_pull_daily: {exc}")
     else:
         report["steps"]["notion_pull"] = {"skipped": "notion_not_configured"}
 

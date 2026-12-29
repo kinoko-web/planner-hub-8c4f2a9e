@@ -176,6 +176,15 @@ def _process_text_sync(
                     reply = reply + hub_note + plan_note
                 return {"status": f"roadmap_{fb.get('action')}", "reply": reply}
 
+            # 3.5. Casual task completion report ("音響レポート終わった" / "3研機材リスト完了")
+            from scripts.core.daily_declaration import detect_and_handle_task_completion
+
+            done_res = detect_and_handle_task_completion(db, content)
+            if done_res.get("matched"):
+                reply = str(done_res.get("reply", ""))
+                reply += _sync_plan_and_notion(db)
+                return {"status": "task_completed", "reply": reply}
+
             res = intake_memo(db, raw_text=content, source="Discord", source_ref=message_id)
 
     if res.get("status") == "registered":

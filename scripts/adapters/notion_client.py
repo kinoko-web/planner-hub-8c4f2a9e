@@ -3,12 +3,14 @@ Notion REST API adapter for the 2-database lightweight free-plan architecture:
   - DB 1: タスク＆勉強マスター (NOTION_TASKS_DB_ID)
   - DB 2: 日別ミッション＆ログ (NOTION_DAILY_DB_ID)
 
-Minute-unification compatibility:
-  - Always writes minute columns (`推定所要時間(分)` in DB①, `割当時間(分)` in DB②).
-  - Inspects existing DB schema once per run (`GET /databases/{id}`) so optional new columns
-    (`実績時間(分)`, `完了時間(分)`) are written automatically if the user adds them, while
-    never deleting or breaking if legacy pomodoro columns still exist or were hidden/removed.
-SAFETY INVARIANT: Never deletes or archives existing Notion pages or properties automatically.
+Completion & Archive Sync:
+  - When the user DELETES (archives / trashes) a task in Notion DB① or a mission in DB②,
+    pull verifies via GET /pages/{id} (`archived` / `in_trash` / 404) and automatically marks
+    the local task / daily plan as `完了` (updating achievement logs, streaks, and estimation history)
+    while setting `notion_archived = 1` so future pushes NEVER recreate the deleted page or crash.
+  - When the user changes `ステータス` to `完了` in Notion, local completion & daily progress sync too.
+
+SAFETY INVARIANT: This system NEVER deletes or archives Notion pages or properties itself.
 """
 
 from __future__ import annotations
@@ -16,10 +18,10 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
-from scripts.core.config import get_env, now_jst
+from scripts.core.config import get_env, now_jst, today_jst
 from scripts.core.db import PlannerDB, format_minutes_ja
 from scripts.core.parser import build_default_reminders, compute_dedupe_hash
 from scripts.core.study_advisor import recommend_study_method
@@ -56,6 +58,20 @@ def _notion_request(method: str, path: str, payload: dict[str, Any] | None = Non
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"Notion API {method} {path} failed ({exc.code}): {detail}") from exc
+
+
+def _is_notion_page_deleted_or_archived(page_id: str) -> bool:
+    """Safely verify whether the user deleted/archived a Notion page (returns False on transient errors)."""
+    try:
+        page = _notion_request("GET", f"/pages/{page_id}")
+        return bool(page.get("archived") or page.get("in_trash"))
+    except RuntimeError as exc:
+        msg = str(exc)
+        if "(404)" in msg or "object_not_found" in msg:
+            return True
+        return False
+    except Exception:
+        return False
 
 
 def _get_db_property_names(database_id: str) -> set[str] | None:
@@ -137,13 +153,11 @@ def build_task_notion_properties(
         "ローカルID": _rich_text(task["id"]),
     }
 
-    # Optional minute actual column if user added it in Notion DB①
     if existing_props is not None:
         if "完了時間(分)" in existing_props:
             props["完了時間(分)"] = {"number": int(task.get("completed_minutes", 0))}
         if "実績時間(分)" in existing_props:
             props["実績時間(分)"] = {"number": int(task.get("completed_minutes", 0))}
-        # Only send properties that actually exist in the user's DB
         props = {k: v for k, v in props.items() if k in existing_props}
     return props
 
@@ -193,8 +207,26 @@ def build_daily_plan_notion_properties(
     return props
 
 
+def _query_all_database_pages(database_id: str) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    cursor: str | None = None
+    while True:
+        body: dict[str, Any] = {"page_size": 100}
+        if cursor:
+            body["start_cursor"] = cursor
+        resp = _notion_request("POST", f"/databases/{database_id}/query", body)
+        results.extend(resp.get("results", []))
+        if not resp.get("has_more"):
+            break
+        cursor = resp.get("next_cursor")
+    return results
+
+
 def pull_tasks_from_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, Any]:
-    """Import directly-added or edited Notion DB① tasks into local SQLite (minute-first)."""
+    """
+    Import directly-added or edited Notion DB① tasks into local SQLite, AND automatically
+    detect tasks deleted/archived by the user in Notion as `完了` (updating daily progress & streaks).
+    """
     tasks_db_id = get_env("NOTION_TASKS_DB_ID")
     if not tasks_db_id:
         raise ValueError("NOTION_TASKS_DB_ID is not set in .env.")
@@ -202,23 +234,19 @@ def pull_tasks_from_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, An
     if not dry_run:
         db.backup(reason="notion_pull")
 
-    results: list[dict[str, Any]] = []
-    cursor: str | None = None
-    while True:
-        body: dict[str, Any] = {"page_size": 100}
-        if cursor:
-            body["start_cursor"] = cursor
-        resp = _notion_request("POST", f"/databases/{tasks_db_id}/query", body)
-        results.extend(resp.get("results", []))
-        if not resp.get("has_more"):
-            break
-        cursor = resp.get("next_cursor")
-
+    results = _query_all_database_pages(tasks_db_id)
+    live_page_ids: set[str] = set()
     imported = 0
     updated = 0
+    completed_from_status: list[dict[str, str]] = []
+    completed_by_deletion: list[dict[str, str]] = []
+
     for page in results:
-        if page.get("archived"):
+        if page.get("archived") or page.get("in_trash"):
             continue
+        page_id = page["id"]
+        live_page_ids.add(page_id)
+
         props = page.get("properties", {})
         title = _extract_plain(props.get("タイトル"))
         if not title:
@@ -230,7 +258,6 @@ def pull_tasks_from_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, An
         status = _extract_plain(props.get("ステータス")) or "未着手"
         priority = _extract_plain(props.get("優先度")) or "中"
 
-        # Prefer minute columns; gracefully fall back to legacy pomodoro columns if present
         est_min_val = _extract_number(props.get("推定所要時間(分)"), None)
         if est_min_val is not None and est_min_val > 0:
             est_minutes = max(15, est_min_val)
@@ -255,9 +282,13 @@ def pull_tasks_from_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, An
         if not study_method:
             study_method = recommend_study_method(title, category, item_type, subcat, volume_note)["overall_method"]
 
+        prev_task = (db.get_task(local_id) if local_id else None) or db.find_task_by_notion_page_id(page_id)
+        was_active = prev_task is None or prev_task["status"] in ("未着手", "進行中")
+        norm_status = status if status in ("未着手", "進行中", "完了", "保留") else "未着手"
+
         payload = {
-            "id": local_id,
-            "notion_page_id": page["id"],
+            "id": prev_task["id"] if prev_task else local_id,
+            "notion_page_id": page_id,
             "dedupe_hash": compute_dedupe_hash(title, category, due_at),
             "title": title,
             "item_type": item_type if item_type in ("タスク", "勉強テーマ") else "タスク",
@@ -266,19 +297,29 @@ def pull_tasks_from_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, An
             "due_at": due_at,
             "due_ambiguous": False,
             "estimated_minutes": est_minutes,
-            "completed_minutes": comp_minutes,
+            "completed_minutes": comp_minutes if comp_minutes > 0 else (prev_task["completed_minutes"] if prev_task else 0),
             "volume_note": volume_note,
             "priority": priority if priority in ("高", "中", "低") else "中",
-            "status": status if status in ("未着手", "進行中", "完了", "保留") else "未着手",
+            "status": norm_status,
             "study_method": study_method,
             "reminders": build_default_reminders(due_at, item_type, now_jst()),
             "source": source,
-            "source_ref": page["id"],
+            "source_ref": page_id,
             "raw_input": title,
         }
         if not dry_run:
             saved_task, created = db.upsert_task(payload)
-            if saved_task["status"] == "完了" and saved_task["completed_minutes"] > 0:
+            if saved_task["notion_archived"]:
+                # User restored a previously deleted page from Notion trash -> un-archive flag
+                db.set_task_notion_archived(saved_task["id"], False)
+            if norm_status == "完了" and was_active:
+                db.mark_task_completed_from_notion(
+                    saved_task["id"],
+                    notion_archived=False,
+                    completed_minutes=comp_minutes if comp_minutes > 0 else None,
+                )
+                completed_from_status.append({"task_id": saved_task["id"], "title": saved_task["title"]})
+            elif saved_task["status"] == "完了" and saved_task["completed_minutes"] > 0:
                 db.record_estimation_completion(saved_task)
             if created:
                 imported += 1
@@ -287,11 +328,111 @@ def pull_tasks_from_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, An
         else:
             imported += 1
 
-    return {"pulled_pages": len(results), "imported": imported, "updated": updated, "dry_run": dry_run}
+    # Detect tasks deleted/archived by the user in Notion DB① -> auto-mark `完了` locally!
+    for local_task in db.list_tasks():
+        nid = local_task.get("notion_page_id")
+        if not nid or local_task.get("notion_archived") or nid in live_page_ids:
+            continue
+        if not _is_notion_page_deleted_or_archived(nid):
+            continue
+        if local_task["status"] in ("未着手", "進行中"):
+            completed_by_deletion.append({"task_id": local_task["id"], "title": local_task["title"]})
+            if not dry_run:
+                db.mark_task_completed_from_notion(local_task["id"], notion_archived=True)
+        elif not dry_run:
+            db.set_task_notion_archived(local_task["id"], True)
+
+    if not dry_run and (completed_by_deletion or completed_from_status):
+        from scripts.core.streak import record_daily_achievement
+
+        record_daily_achievement(db, today_jst())
+
+    return {
+        "pulled_pages": len(results),
+        "imported": imported,
+        "updated": updated,
+        "completed_by_deletion": completed_by_deletion,
+        "completed_from_status": completed_from_status,
+        "dry_run": dry_run,
+    }
+
+
+def pull_daily_plans_from_notion(
+    db: PlannerDB,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """
+    Sync completion from Notion DB② (`日別ミッション＆ログ`):
+      - If user changes `実施ステータス` to `完了` OR deletes/archives a mission row in DB②,
+        marks the local daily_plan as `完了`, credits the parent task, and refreshes streak!
+    """
+    daily_db_id = get_env("NOTION_DAILY_DB_ID")
+    if not daily_db_id:
+        return {"skipped": "daily_db_not_configured"}
+
+    ref_today = today_jst()
+    s_date = start_date or (ref_today - timedelta(days=2))
+    e_date = end_date or (ref_today + timedelta(days=6))
+
+    results = _query_all_database_pages(daily_db_id)
+    live_page_ids: set[str] = set()
+    completed_from_status: list[str] = []
+    completed_by_deletion: list[str] = []
+
+    local_plans = db.list_daily_plans(s_date, e_date)
+    plan_by_key = {p["mission_key"]: p for p in local_plans}
+
+    for page in results:
+        if page.get("archived") or page.get("in_trash"):
+            continue
+        pid = page["id"]
+        live_page_ids.add(pid)
+        props = page.get("properties", {})
+        mkey = _extract_plain(props.get("ミッションキー"))
+        if not mkey or mkey not in plan_by_key:
+            continue
+        status = _extract_plain(props.get("実施ステータス"))
+        actual_min = _extract_number(props.get("実績時間(分)"), None)
+        local_p = plan_by_key[mkey]
+        if status == "完了" and local_p["status"] != "完了":
+            completed_from_status.append(mkey)
+            if not dry_run:
+                db.mark_daily_plan_completed_from_notion(
+                    mkey,
+                    notion_archived=False,
+                    completed_minutes=actual_min if (actual_min and actual_min > 0) else None,
+                )
+
+    for local_p in local_plans:
+        pid = local_p.get("notion_page_id")
+        if not pid or local_p.get("notion_archived") or pid in live_page_ids:
+            continue
+        if not _is_notion_page_deleted_or_archived(pid):
+            continue
+        if local_p["status"] != "完了":
+            completed_by_deletion.append(local_p["mission_key"])
+            if not dry_run:
+                db.mark_daily_plan_completed_from_notion(local_p["mission_key"], notion_archived=True)
+        elif not dry_run:
+            db.set_daily_plan_notion_archived(local_p["mission_key"], True)
+
+    if not dry_run and (completed_from_status or completed_by_deletion):
+        from scripts.core.streak import record_daily_achievement
+
+        record_daily_achievement(db, ref_today)
+
+    return {
+        "pulled_pages": len(results),
+        "completed_from_status": completed_from_status,
+        "completed_by_deletion": completed_by_deletion,
+        "dry_run": dry_run,
+    }
 
 
 def push_tasks_to_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, Any]:
-    """Push local SQLite tasks to Notion DB① (create or update; never delete)."""
+    """Push local SQLite tasks to Notion DB① (create or update; never recreate user-deleted pages)."""
     tasks_db_id = get_env("NOTION_TASKS_DB_ID")
     if not tasks_db_id and not dry_run:
         raise ValueError("NOTION_TASKS_DB_ID is not set in .env.")
@@ -300,16 +441,27 @@ def push_tasks_to_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, Any]
     tasks = db.list_tasks()
     created = 0
     updated = 0
+    skipped_archived = 0
     previews: list[dict[str, Any]] = []
 
     for task in tasks:
+        if task.get("notion_archived"):
+            skipped_archived += 1
+            continue
         props = build_task_notion_properties(task, existing_props=existing_props)
         if dry_run:
             previews.append({"action": "update" if task.get("notion_page_id") else "create", "task_id": task["id"], "properties": props})
             continue
         if task.get("notion_page_id"):
-            _notion_request("PATCH", f"/pages/{task['notion_page_id']}", {"properties": props})
-            updated += 1
+            try:
+                _notion_request("PATCH", f"/pages/{task['notion_page_id']}", {"properties": props})
+                updated += 1
+            except RuntimeError as exc:
+                if "archived" in str(exc).lower() or "(404)" in str(exc):
+                    db.mark_task_completed_from_notion(task["id"], notion_archived=True)
+                    skipped_archived += 1
+                else:
+                    raise
         else:
             resp = _notion_request(
                 "POST",
@@ -319,7 +471,13 @@ def push_tasks_to_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, Any]
             db.set_task_notion_id(task["id"], resp["id"])
             created += 1
 
-    return {"created": created, "updated": updated, "dry_run": dry_run, "previews": previews[:5]}
+    return {
+        "created": created,
+        "updated": updated,
+        "skipped_archived": skipped_archived,
+        "dry_run": dry_run,
+        "previews": previews[:5],
+    }
 
 
 def push_daily_plans_to_notion(
@@ -328,7 +486,7 @@ def push_daily_plans_to_notion(
     end_date: date,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Push daily missions for [start_date, end_date] to Notion DB②."""
+    """Push daily missions for [start_date, end_date] to Notion DB② (skipping user-archived rows)."""
     daily_db_id = get_env("NOTION_DAILY_DB_ID")
     if not daily_db_id and not dry_run:
         raise ValueError("NOTION_DAILY_DB_ID is not set in .env.")
@@ -337,9 +495,13 @@ def push_daily_plans_to_notion(
     plans = db.list_daily_plans(start_date, end_date)
     created = 0
     updated = 0
+    skipped_archived = 0
     previews: list[dict[str, Any]] = []
 
     for plan in plans:
+        if plan.get("notion_archived"):
+            skipped_archived += 1
+            continue
         avail = db.get_daily_availability(date.fromisoformat(plan["plan_date"]))
         avail_note = ""
         if avail:
@@ -354,8 +516,15 @@ def push_daily_plans_to_notion(
             continue
 
         if plan.get("notion_page_id"):
-            _notion_request("PATCH", f"/pages/{plan['notion_page_id']}", {"properties": props})
-            updated += 1
+            try:
+                _notion_request("PATCH", f"/pages/{plan['notion_page_id']}", {"properties": props})
+                updated += 1
+            except RuntimeError as exc:
+                if "archived" in str(exc).lower() or "(404)" in str(exc):
+                    db.mark_daily_plan_completed_from_notion(plan["mission_key"], notion_archived=True)
+                    skipped_archived += 1
+                else:
+                    raise
         else:
             resp = _notion_request(
                 "POST",
@@ -365,4 +534,10 @@ def push_daily_plans_to_notion(
             db.set_daily_plan_notion_id(plan["mission_key"], resp["id"])
             created += 1
 
-    return {"created": created, "updated": updated, "dry_run": dry_run, "previews": previews[:5]}
+    return {
+        "created": created,
+        "updated": updated,
+        "skipped_archived": skipped_archived,
+        "dry_run": dry_run,
+        "previews": previews[:5],
+    }

@@ -121,7 +121,14 @@ def main() -> None:
                                         res = {"status": f"roadmap_{fb.get('action')}", "reply": fb.get("reply")}
                                         registered_any = True
                                     else:
-                                        res = intake_memo(db, raw_text=content, source="Discord", source_ref=msg_id)
+                                        from scripts.core.daily_declaration import detect_and_handle_task_completion
+
+                                        done_res = detect_and_handle_task_completion(db, content)
+                                        if done_res.get("matched"):
+                                            res = {"status": "task_completed", "reply": done_res.get("reply")}
+                                            registered_any = True
+                                        else:
+                                            res = intake_memo(db, raw_text=content, source="Discord", source_ref=msg_id)
 
         if res.get("status") == "registered":
             registered_any = True

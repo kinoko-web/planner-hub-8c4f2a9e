@@ -587,3 +587,57 @@ def detect_and_handle_daily_declaration(
         return {"matched": True, "action": "declared", **res}
 
     return {"matched": False}
+
+
+TASK_DONE_PAT = re.compile(
+    r"^(.+?)(?:が|を|は)?\s*(?:終わった|おわった|終わったよ|完了|完了した|できた|片付いた|済んだ)[！!。〜~]*$"
+)
+
+
+def detect_and_handle_task_completion(
+    db: PlannerDB,
+    raw_text: str,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """
+    Detect casual Discord completion reports like '音響レポート終わった' or '3研機材リスト完了'
+    (only matches existing active tasks; runs after roadmap_feedback so page progress isn't hijacked).
+    """
+    base_now = (now or now_jst()).astimezone(JST)
+    text = raw_text.strip().translate(FULLWIDTH_TRANS)
+    if not text or len(text) > 80:
+        return {"matched": False}
+    m = TASK_DONE_PAT.match(text)
+    if not m:
+        return {"matched": False}
+    body = m.group(1).strip(" ・、。")
+    if not body or re.search(r"(?:P\.?\d+|問\d+|第\d+章)", body):
+        return {"matched": False}
+
+    # Optional explicit actual minutes like "音響レポート 45分で終わった"
+    actual_min, cleaned_body = _extract_explicit_minutes(body)
+    cleaned_body = re.sub(r"で$", "", cleaned_body).strip()
+    matched = _find_matching_task(db, cleaned_body)
+    if not matched:
+        return {"matched": False}
+
+    db.backup(reason=f"discord_complete_{matched['id']}")
+    updated = db.mark_task_completed_from_notion(
+        matched["id"],
+        notion_archived=False,
+        completed_minutes=actual_min,
+        completed_date=base_now.date(),
+    )
+    from .streak import compute_streak, record_daily_achievement
+
+    record_daily_achievement(db, base_now.date())
+    streak = compute_streak(db, base_now.date())
+    return {
+        "matched": True,
+        "action": "completed",
+        "task": updated,
+        "reply": (
+            f"🎉 **「{updated['title']}」を完了にしました！**（実績 {format_minutes_detail(updated['completed_minutes'])}）\n"
+            f"{streak['one_line']}"
+        ),
+    }

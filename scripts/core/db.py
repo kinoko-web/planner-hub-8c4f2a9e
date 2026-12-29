@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     source TEXT NOT NULL DEFAULT 'Antigravity',
     source_ref TEXT,
     raw_input TEXT NOT NULL DEFAULT '',
+    notion_archived INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -86,6 +87,7 @@ CREATE TABLE IF NOT EXISTS daily_plans (
         CHECK(plan_origin IN ('user_locked', 'auto', 'optional')),
     user_goal_note TEXT NOT NULL DEFAULT '',
     lock_order INTEGER NOT NULL DEFAULT 0,
+    notion_archived INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
 
@@ -362,14 +364,16 @@ class PlannerDB:
 
     def _run_migrations(self, conn: sqlite3.Connection) -> None:
         """Idempotently migrate existing SQLite DBs to minute-primary columns, 5-tier overrides, and daily declarations."""
-        # 1. tasks.completed_minutes
+        # 1. tasks.completed_minutes + notion_archived
         task_cols = self._table_columns(conn, "tasks")
         if "completed_minutes" not in task_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN completed_minutes INTEGER NOT NULL DEFAULT 0")
             conn.execute("UPDATE tasks SET completed_minutes = completed_pomodoros * 25 WHERE completed_minutes = 0 AND completed_pomodoros > 0")
             conn.execute("UPDATE tasks SET estimated_minutes = estimated_pomodoros * 25 WHERE estimated_minutes <= 0 AND estimated_pomodoros > 0")
+        if "notion_archived" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN notion_archived INTEGER NOT NULL DEFAULT 0")
 
-        # 2. daily_plans.completed_minutes + semi-auto declaration lock columns
+        # 2. daily_plans.completed_minutes + semi-auto declaration lock columns + notion_archived
         plan_cols = self._table_columns(conn, "daily_plans")
         if "completed_minutes" not in plan_cols:
             conn.execute("ALTER TABLE daily_plans ADD COLUMN completed_minutes INTEGER NOT NULL DEFAULT 0")
@@ -380,6 +384,8 @@ class PlannerDB:
             conn.execute("ALTER TABLE daily_plans ADD COLUMN user_goal_note TEXT NOT NULL DEFAULT ''")
         if "lock_order" not in plan_cols:
             conn.execute("ALTER TABLE daily_plans ADD COLUMN lock_order INTEGER NOT NULL DEFAULT 0")
+        if "notion_archived" not in plan_cols:
+            conn.execute("ALTER TABLE daily_plans ADD COLUMN notion_archived INTEGER NOT NULL DEFAULT 0")
 
         # 3. estimation_history minute columns
         eh_cols = self._table_columns(conn, "estimation_history")
@@ -709,14 +715,180 @@ class PlannerDB:
     def set_task_notion_id(self, task_id: str, notion_page_id: str) -> None:
         with self.connect() as conn:
             conn.execute(
-                "UPDATE tasks SET notion_page_id = ?, updated_at = ? WHERE id = ?",
+                "UPDATE tasks SET notion_page_id = ?, notion_archived = 0, updated_at = ? WHERE id = ?",
                 (notion_page_id, now_jst().isoformat(), task_id),
             )
+
+    def set_task_notion_archived(self, task_id: str, archived: bool = True) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE tasks SET notion_archived = ?, updated_at = ? WHERE id = ?",
+                (int(bool(archived)), now_jst().isoformat(), task_id),
+            )
+
+    def set_daily_plan_notion_archived(self, mission_key: str, archived: bool = True) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE daily_plans SET notion_archived = ?, updated_at = ? WHERE mission_key = ?",
+                (int(bool(archived)), now_jst().isoformat(), mission_key),
+            )
+
+    def mark_task_completed_from_notion(
+        self,
+        task_id: str,
+        notion_archived: bool = False,
+        completed_minutes: int | None = None,
+        completed_date: date | None = None,
+    ) -> dict[str, Any]:
+        """
+        Mark a local task completed when user deletes/archives it OR sets ステータス=完了 in Notion.
+        Also marks today's (or latest pending) daily_plan for this task as 完了 so 18:00/23:00/streaks reflect it!
+        """
+        task = self.get_task(task_id)
+        if not task:
+            raise KeyError(f"Task not found: {task_id}")
+
+        target_d = completed_date or now_jst().date()
+        now_str = now_jst().isoformat()
+
+        est_min = int(task["estimated_minutes"])
+        existing_comp = int(task["completed_minutes"])
+        final_comp = max(existing_comp, int(completed_minutes) if completed_minutes is not None else est_min)
+        if final_comp <= 0:
+            final_comp = max(15, est_min)
+        final_pomo = final_comp // 25
+
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = '完了',
+                    completed_minutes = ?,
+                    completed_pomodoros = ?,
+                    notion_archived = CASE WHEN ? = 1 THEN 1 ELSE notion_archived END,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (final_comp, final_pomo, int(bool(notion_archived)), now_str, task_id),
+            )
+
+            # Update today's daily_plan for this task (or most recent uncompleted plan on/before today)
+            today_key = f"{target_d.isoformat()}::{task_id}"
+            plan_row = conn.execute(
+                "SELECT mission_key, allocated_minutes, completed_minutes FROM daily_plans WHERE mission_key = ?",
+                (today_key,),
+            ).fetchone()
+            if not plan_row:
+                plan_row = conn.execute(
+                    """
+                    SELECT mission_key, allocated_minutes, completed_minutes
+                    FROM daily_plans
+                    WHERE task_id = ? AND plan_date <= ? AND status != '完了'
+                    ORDER BY plan_date DESC
+                    LIMIT 1
+                    """,
+                    (task_id, target_d.isoformat()),
+                ).fetchone()
+            if plan_row:
+                p_done = max(int(plan_row["completed_minutes"] or 0), int(plan_row["allocated_minutes"] or 0))
+                conn.execute(
+                    """
+                    UPDATE daily_plans
+                    SET status = '完了', completed_minutes = ?, completed_pomodoros = ?, updated_at = ?
+                    WHERE mission_key = ?
+                    """,
+                    (p_done, p_done // 25, now_str, plan_row["mission_key"]),
+                )
+            else:
+                # If task was finished on a day it wasn't scheduled yet, add a clean completed log row for today
+                # so 23:00 achievement log, streak (>=15 min), and weekly summary accurately credit the user!
+                alloc_credit = max(15, final_comp - existing_comp) if final_comp > existing_comp else min(est_min, 60)
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO daily_plans (
+                        id, mission_key, plan_date, task_id, notion_page_id,
+                        allocated_pomodoros, allocated_minutes, completed_pomodoros, completed_minutes,
+                        is_first_step, study_guide, status, carryover_count,
+                        adjustment_reason, plan_origin, user_goal_note, lock_order, notion_archived, updated_at
+                    ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, 0, ?, '完了', 0, ?, 'auto', '', 0, ?, ?)
+                    """,
+                    (
+                        f"plan_{uuid.uuid4().hex[:10]}",
+                        today_key,
+                        target_d.isoformat(),
+                        task_id,
+                        max(1, (alloc_credit + 24) // 25),
+                        alloc_credit,
+                        alloc_credit // 25,
+                        alloc_credit,
+                        "Notionで完了検知",
+                        "Notion削除/完了より自動記録",
+                        int(bool(notion_archived)),
+                        now_str,
+                    ),
+                )
+
+            # Remove untouched future planned rows for this already-completed task
+            conn.execute(
+                """
+                DELETE FROM daily_plans
+                WHERE task_id = ? AND plan_date > ? AND status = '予定' AND completed_minutes = 0
+                """,
+                (task_id, target_d.isoformat()),
+            )
+
+        updated = self.get_task(task_id)
+        if updated and updated["completed_minutes"] > 0:
+            self.record_estimation_completion(updated)
+        return updated  # type: ignore[return-value]
+
+    def mark_daily_plan_completed_from_notion(
+        self,
+        mission_key: str,
+        notion_archived: bool = False,
+        completed_minutes: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Mark a daily_plans row completed from Notion DB② deletion/status change and credit parent task."""
+        now_str = now_jst().isoformat()
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM daily_plans WHERE mission_key = ?",
+                (mission_key,),
+            ).fetchone()
+            if not row:
+                return None
+            prev_comp = int(row["completed_minutes"] or 0)
+            alloc_min = int(row["allocated_minutes"] or 0)
+            new_comp = max(prev_comp, int(completed_minutes) if completed_minutes is not None else alloc_min)
+            delta_min = max(0, new_comp - prev_comp)
+            conn.execute(
+                """
+                UPDATE daily_plans
+                SET status = '完了',
+                    completed_minutes = ?,
+                    completed_pomodoros = ?,
+                    notion_archived = CASE WHEN ? = 1 THEN 1 ELSE notion_archived END,
+                    updated_at = ?
+                WHERE mission_key = ?
+                """,
+                (new_comp, new_comp // 25, int(bool(notion_archived)), now_str, mission_key),
+            )
+            task_id = row["task_id"]
+            plan_d = date.fromisoformat(row["plan_date"])
+
+        if delta_min > 0:
+            self.update_task_progress(task_id=task_id, add_completed_minutes=delta_min)
+
+        for p in self.list_daily_plans(plan_d, plan_d):
+            if p["mission_key"] == mission_key:
+                return p
+        return None
 
     @staticmethod
     def _row_to_task(row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)
         d["due_ambiguous"] = bool(d["due_ambiguous"])
+        d["notion_archived"] = bool(d.get("notion_archived", 0))
         try:
             d["reminders"] = json.loads(d.get("reminders_json") or "[]")
         except json.JSONDecodeError:
@@ -1397,6 +1569,7 @@ class PlannerDB:
                 d["plan_origin"] = d.get("plan_origin") or "auto"
                 d["user_goal_note"] = d.get("user_goal_note") or ""
                 d["lock_order"] = int(d.get("lock_order") or 0)
+                d["notion_archived"] = bool(d.get("notion_archived", 0))
                 out.append(d)
             return out
 

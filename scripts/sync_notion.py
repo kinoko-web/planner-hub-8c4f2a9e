@@ -21,6 +21,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.adapters.notion_client import (
+    pull_daily_plans_from_notion,
     pull_tasks_from_notion,
     push_daily_plans_to_notion,
     push_tasks_to_notion,
@@ -39,7 +40,7 @@ def main() -> None:
     args = parser.parse_args()
 
     db = PlannerDB(args.db)
-    start = date.fromisoformat(args.start_date) if args.start_date else today_jst()
+    start = date.fromisoformat(args.date) if hasattr(args, "date") and args.date else (date.fromisoformat(args.start_date) if args.start_date else today_jst())
     end = start + timedelta(days=max(1, args.days) - 1)
 
     report: dict[str, object] = {"mode": args.mode, "dry_run": args.dry_run}
@@ -49,6 +50,7 @@ def main() -> None:
 
     if args.mode in ("pull", "sync"):
         report["pull_tasks"] = pull_tasks_from_notion(db, dry_run=args.dry_run)
+        report["pull_daily_plans"] = pull_daily_plans_from_notion(db, start_date=start - timedelta(days=2), end_date=end, dry_run=args.dry_run)
 
     if args.mode in ("push", "sync"):
         report["push_tasks"] = push_tasks_to_notion(db, dry_run=args.dry_run)
