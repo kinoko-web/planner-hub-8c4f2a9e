@@ -62,37 +62,37 @@ def run_habits_demo() -> None:
     # Seed 4 completed tasks in `大学音響課題` with ratios: 1.25, 1.33, 1.50, and an extreme outlier 5.0
     # Median of [1.25, 1.3333, 1.5, 5.0] = 1.4167 -> ~1.4倍 (outlier-resistant & clamped to [0.7, 2.0])
     past_samples = [
-        ("音響演習レポート1", 4, 5),   # 1.25x
-        ("音響信号処理課題2", 3, 4),   # 1.33x
-        ("フーリエ解析演習3", 2, 3),   # 1.50x
-        ("音響実験トラブル回", 2, 10),  # 5.00x outlier
+        ("音響演習レポート1", 90, 120),   # 1.33x
+        ("音響信号処理課題2", 60, 90),    # 1.50x
+        ("フーリエ解析演習3", 60, 75),    # 1.25x
+        ("音響実験トラブル回", 45, 225),   # 5.00x outlier
     ]
-    for idx, (title, init_p, actual_p) in enumerate(past_samples, 1):
+    for idx, (title, init_m, actual_m) in enumerate(past_samples, 1):
         r = intake_memo(
             db,
-            raw_text=f"12/{20 + idx} {title} {init_p}ポモ",
+            raw_text=f"12/{20 + idx} {title} {init_m}分",
             source="Antigravity",
             now=datetime(2026, 12, 20, 9, 0, tzinfo=JST),
         )
         tid = r["task"]["id"]
-        # Record raw initial estimate and mark completed with actual_p
-        db.save_task_estimation_meta(tid, init_p, init_p, 1.0, "")
-        db.update_task_progress(tid, set_completed_pomodoros=actual_p, status="完了")
+        db.save_task_estimation_meta(tid, raw_estimated_minutes=init_m, calibrated_estimated_minutes=init_m, calibration_factor=1.0, calibration_basis="")
+        db.update_task_progress(tid, set_completed_minutes=actual_m, status="完了")
 
     cal_info = get_calibration_factor(db, category="大学音響課題", item_type="タスク")
     print(f"算出された補正係数: {cal_info}")
     assert cal_info["applied"] and 1.3 <= cal_info["factor"] <= 1.5
 
-    # Now register a NEW `大学音響課題` task estimated at 4 pomodoros (100 min) -> auto-calibrated!
+    # Now register a NEW `大学音響課題` task estimated at 90 min -> auto-calibrated!
     new_acoustics = intake_memo(
         db,
-        raw_text="12/30 23:59 音響フィルタ設計レポート 4ポモ",
+        raw_text="12/30 23:59 音響フィルタ設計レポート 90分",
         source="Discord",
         now=demo_now,
     )
     print("\n[新規タスク登録（自動補正適用）]")
     print(new_acoustics["reply"])
-    assert new_acoustics["task"]["estimated_pomodoros"] > 4
+    assert new_acoustics["task"]["estimated_minutes"] > 90
+    assert "ポモ" not in new_acoustics["reply"]
 
     print("\n" + "=" * 72)
     print("FEATURE 3: 定期タスクの自動発生（ルール2件＋重複防止＋自然文追加/停止）")
@@ -104,7 +104,7 @@ def run_habits_demo() -> None:
             "category": "家事バイト等その他",
             "item_type": "タスク",
             "priority": "高",
-            "estimated_pomodoros": 1,
+            "estimated_minutes": 15,
             "frequency": "monthly",
             "day_of_month": 28,
             "due_time": "23:59",
@@ -121,7 +121,7 @@ def run_habits_demo() -> None:
             "subcategory": "3研",
             "item_type": "タスク",
             "priority": "中",
-            "estimated_pomodoros": 2,
+            "estimated_minutes": 45,
             "frequency": "weekly",
             "weekday": 0,  # Monday (2026-12-28 -> lead_days=1 matches Sunday 12/27!)
             "due_time": "18:00",
@@ -146,12 +146,10 @@ def run_habits_demo() -> None:
     print("\n" + "=" * 72)
     print("FEATURE 2: 先延ばし常習タスク（繰越3回以上）の検出＆18:00通知＆①②③仕分け")
     print("=" * 72)
-    # Create 2 tasks with 3+ carryovers
-    stalled_a = intake_memo(db, "12/29 23:59 ID課題スライド構成メモ 3ポモ", source="Discord", now=demo_now)["task"]
-    stalled_b = intake_memo(db, "12/28 23:59 部屋の大掃除リスト整理 2ポモ", source="Discord", now=demo_now)["task"]
+    stalled_a = intake_memo(db, "12/29 23:59 ID課題スライド構成メモ 75分", source="Discord", now=demo_now)["task"]
+    stalled_b = intake_memo(db, "12/28 23:59 部屋の大掃除リスト整理 45分", source="Discord", now=demo_now)["task"]
     generate_study_plan(db, start_date=sunday, create_backup=False)
 
-    # Simulate 3 carryovers for stalled_a and 4 carryovers for stalled_b
     with db.connect() as conn:
         conn.execute("UPDATE daily_plans SET carryover_count = 3 WHERE task_id = ?", (stalled_a["id"],))
         conn.execute("UPDATE daily_plans SET carryover_count = 4 WHERE task_id = ?", (stalled_b["id"],))
@@ -163,18 +161,17 @@ def run_habits_demo() -> None:
     evening_notif = prepare_and_send_notification(db, slot="evening", target_date=sunday, channel="both", dry_run=True)
     print("\n--- [Discord 18:00（先延ばし3択付き）] ---")
     print(evening_notif["messages"]["discord"])
+    assert "ポモ" not in evening_notif["messages"]["discord"]
 
-    # Reply ① for stalled_a (split into 25-min micro-task)
     rep1 = detect_and_handle_triage_reply(db, "ID課題スライド構成メモは①で", now=demo_now)
     print(f"\n[Discord返信 ①] {rep1['reply']}")
     assert rep1["matched"] and rep1["option"] == "1_split"
+    assert "ポモ" not in rep1["reply"]
 
-    # Reply ② for stalled_b (reschedule), then ③ (hold) & explicit delete confirmation
     rep2 = detect_and_handle_triage_reply(db, "部屋の大掃除リスト整理は②で 1/5 23:59", now=demo_now)
     print(f"\n[Discord返信 ②] {rep2['reply']}")
     assert rep2["matched"] and rep2["option"] == "2_reschedule"
 
-    # Test ③ drop (hold -> explicit backup-first delete) on stalled_b
     db.upsert_triage_session(stalled_b["id"], carryover_count=4, status="pending")
     rep3_hold = detect_and_handle_triage_reply(db, "部屋の大掃除リスト整理は③で", now=demo_now)
     print(f"\n[Discord返信 ③（安全保留）] {rep3_hold['reply']}")
@@ -186,17 +183,15 @@ def run_habits_demo() -> None:
     print("\n" + "=" * 72)
     print("FEATURE 1: 連続記録（4日連続ストリーク）＆ 日曜23:00 週次達成まとめ")
     print("=" * 72)
-    # Seed 3 prior consecutive days (Thu 12/24, Fri 12/25, Sat 12/26)
     prior_logs = [
-        ("2026-12-24", 3, 75, 1, False, {"大学音響課題": 75}, "音響演習レポート1"),
-        ("2026-12-25", 4, 100, 2, False, {"大学音響課題": 50, "サークル仕事": 50}, "3研 ライブ機材リスト"),
-        ("2026-12-26", 1, 25, 1, True, {"大学自習復習": 25}, "物理音響学（低エネルギー25分）"),
+        ("2026-12-24", 75, 1, False, {"大学音響課題": 75}, "音響演習レポート1"),
+        ("2026-12-25", 105, 2, False, {"大学音響課題": 60, "サークル仕事": 45}, "3研 ライブ機材リスト"),
+        ("2026-12-26", 25, 1, True, {"大学自習復習": 25}, "物理音響学（低エネルギー25分）"),
     ]
-    for d_str, pomos, mins, cnt, low_e, cats, hl in prior_logs:
+    for d_str, mins, cnt, low_e, cats, hl in prior_logs:
         db.upsert_achievement_log(
             {
                 "log_date": d_str,
-                "completed_pomodoros": pomos,
                 "completed_minutes": mins,
                 "completed_tasks_count": cnt,
                 "low_energy_completed": low_e,
@@ -206,11 +201,11 @@ def run_habits_demo() -> None:
             }
         )
 
-    # Mark 2 pomodoros completed today (Sunday 12/27) -> becomes 4-day streak!
     sun_plans = db.list_daily_plans(sunday, sunday)
     if sun_plans:
-        db.update_daily_plan_progress(sunday, sun_plans[0]["task_id"], completed_pomodoros=min(2, sun_plans[0]["allocated_pomodoros"]))
-        db.update_task_progress(sun_plans[0]["task_id"], add_completed_pomodoros=min(2, sun_plans[0]["allocated_pomodoros"]))
+        done_m = min(45, sun_plans[0]["allocated_minutes"])
+        db.update_daily_plan_progress(sunday, sun_plans[0]["task_id"], completed_minutes=done_m)
+        db.update_task_progress(sun_plans[0]["task_id"], add_completed_minutes=done_m)
 
     night_notif = prepare_and_send_notification(db, slot="night", target_date=sunday, channel="both", dry_run=True)
     print("\n--- [Discord 23:00（日曜 週次達成まとめ＋連続4日目）] ---")
@@ -221,6 +216,8 @@ def run_habits_demo() -> None:
     assert "連続4日目" in night_notif["messages"]["discord"]
     assert "今週の達成まとめ" in night_notif["messages"]["discord"]
     assert "連続4日目" in night_notif["messages"]["line"]
+    assert "ポモ" not in night_notif["messages"]["discord"]
+    assert "ポモ" not in night_notif["messages"]["line"]
 
     backups = sorted((demo_dir / "backups").glob("*.db"))
     print(f"\n自動バックアップ生成数: {len(backups)}個")

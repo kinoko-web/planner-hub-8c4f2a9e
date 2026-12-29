@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .config import load_study_methods_config
+from .db import format_minutes_ja
 
 
 def recommend_study_method(
@@ -50,10 +51,10 @@ def recommend_study_method(
 
 def build_daily_study_guide(
     task: dict[str, Any],
-    allocated_pomodoros: int,
+    allocated_minutes: int,
     remaining_days: int | None,
 ) -> str:
-    """Generate a concrete, phase-aware daily study guide for a mission."""
+    """Generate a concrete, phase-aware daily study guide in minutes for a mission."""
     profile = recommend_study_method(
         title=task["title"],
         category=task["category"],
@@ -62,8 +63,8 @@ def build_daily_study_guide(
         volume_note=task.get("volume_note", ""),
         raw_input=task.get("raw_input", ""),
     )
-    est = max(1, int(task.get("estimated_pomodoros", 1)))
-    comp = max(0, int(task.get("completed_pomodoros", 0)))
+    est = max(15, int(task.get("estimated_minutes") or (int(task.get("estimated_pomodoros", 2)) * 25)))
+    comp = max(0, int(task.get("completed_minutes") or (int(task.get("completed_pomodoros", 0)) * 25)))
     ratio = comp / est
 
     if ratio >= 0.7 or (remaining_days is not None and remaining_days <= 1):
@@ -77,6 +78,5 @@ def build_daily_study_guide(
         phase_label = "着手・土台"
 
     phase_action = profile["phases"][phase_key]
-    mins = allocated_pomodoros * 25
     vol_suffix = f"（範囲目安: {task['volume_note']}）" if task.get("volume_note") else ""
-    return f"[{profile['label']} / {phase_label}] {phase_action}（今日 {allocated_pomodoros}ポモ={mins}分）{vol_suffix}"
+    return f"[{profile['label']} / {phase_label}] {phase_action}（今日 {format_minutes_ja(allocated_minutes)}）{vol_suffix}"

@@ -20,6 +20,23 @@ from .config import (
     now_jst,
 )
 
+def format_minutes_ja(minutes: int) -> str:
+    """Format minutes into natural Japanese duration (e.g. 45分, 1時間30分, 2時間)."""
+    m = max(0, int(minutes))
+    if m < 60:
+        return f"{m}分"
+    h, rem = divmod(m, 60)
+    return f"{h}時間" if rem == 0 else f"{h}時間{rem}分"
+
+
+def format_minutes_detail(minutes: int) -> str:
+    """Format minutes with hour conversion when >= 60 (e.g. 150分 / 2時間30分)."""
+    m = max(0, int(minutes))
+    if m < 60:
+        return f"{m}分"
+    return f"{m}分 / {format_minutes_ja(m)}"
+
+
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
 
@@ -35,7 +52,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     due_ambiguous INTEGER NOT NULL DEFAULT 0,
     estimated_pomodoros INTEGER NOT NULL DEFAULT 2,
     completed_pomodoros INTEGER NOT NULL DEFAULT 0,
-    estimated_minutes INTEGER NOT NULL DEFAULT 50,
+    estimated_minutes INTEGER NOT NULL DEFAULT 45,
+    completed_minutes INTEGER NOT NULL DEFAULT 0,
     volume_note TEXT NOT NULL DEFAULT '',
     priority TEXT NOT NULL DEFAULT '中' CHECK(priority IN ('高', '中', '低')),
     status TEXT NOT NULL DEFAULT '未着手' CHECK(status IN ('未着手', '進行中', '完了', '保留')),
@@ -54,9 +72,10 @@ CREATE TABLE IF NOT EXISTS daily_plans (
     plan_date TEXT NOT NULL,
     task_id TEXT NOT NULL REFERENCES tasks(id),
     notion_page_id TEXT,
-    allocated_pomodoros INTEGER NOT NULL,
+    allocated_pomodoros INTEGER NOT NULL DEFAULT 0,
     allocated_minutes INTEGER NOT NULL,
     completed_pomodoros INTEGER NOT NULL DEFAULT 0,
+    completed_minutes INTEGER NOT NULL DEFAULT 0,
     is_first_step INTEGER NOT NULL DEFAULT 0,
     study_guide TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT '予定'
@@ -246,8 +265,10 @@ CREATE TABLE IF NOT EXISTS estimation_history (
     task_id TEXT UNIQUE NOT NULL REFERENCES tasks(id),
     category TEXT NOT NULL,
     item_type TEXT NOT NULL,
-    initial_estimated_pomodoros INTEGER NOT NULL,
-    actual_completed_pomodoros INTEGER NOT NULL,
+    initial_estimated_pomodoros INTEGER NOT NULL DEFAULT 0,
+    actual_completed_pomodoros INTEGER NOT NULL DEFAULT 0,
+    initial_estimated_minutes INTEGER NOT NULL DEFAULT 0,
+    actual_completed_minutes INTEGER NOT NULL DEFAULT 0,
     ratio REAL NOT NULL,
     recorded_at TEXT NOT NULL
 );
@@ -256,8 +277,10 @@ CREATE INDEX IF NOT EXISTS idx_estimation_history_cat ON estimation_history(cate
 
 CREATE TABLE IF NOT EXISTS task_estimation_meta (
     task_id TEXT PRIMARY KEY REFERENCES tasks(id),
-    raw_estimated_pomodoros INTEGER NOT NULL,
-    calibrated_estimated_pomodoros INTEGER NOT NULL,
+    raw_estimated_pomodoros INTEGER NOT NULL DEFAULT 0,
+    calibrated_estimated_pomodoros INTEGER NOT NULL DEFAULT 0,
+    raw_estimated_minutes INTEGER NOT NULL DEFAULT 0,
+    calibrated_estimated_minutes INTEGER NOT NULL DEFAULT 0,
     calibration_factor REAL NOT NULL DEFAULT 1.0,
     calibration_basis TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
@@ -266,7 +289,7 @@ CREATE TABLE IF NOT EXISTS task_estimation_meta (
 CREATE TABLE IF NOT EXISTS daily_capacity_meta (
     plan_date TEXT PRIMARY KEY,
     capacity_level INTEGER NOT NULL DEFAULT 3,
-    capacity_mode TEXT NOT NULL DEFAULT 'ふつう日',
+    capacity_mode TEXT NOT NULL DEFAULT '普通日',
     raw_free_minutes INTEGER NOT NULL DEFAULT 0,
     effective_minutes INTEGER NOT NULL DEFAULT 0,
     is_override INTEGER NOT NULL DEFAULT 0,
@@ -278,11 +301,13 @@ CREATE TABLE IF NOT EXISTS daily_capacity_meta (
 
 CREATE TABLE IF NOT EXISTS daily_capacity_overrides (
     plan_date TEXT PRIMARY KEY,
-    level INTEGER NOT NULL CHECK(level IN (1, 2, 3, 4)),
+    level INTEGER NOT NULL CHECK(level BETWEEN 1 AND 5),
     mode_name TEXT NOT NULL,
-    target_pomodoros INTEGER NOT NULL,
+    target_pomodoros INTEGER NOT NULL DEFAULT 0,
+    target_minutes INTEGER NOT NULL DEFAULT 150,
     source TEXT NOT NULL DEFAULT 'Discord',
     note TEXT NOT NULL DEFAULT '',
+    hint_events_json TEXT NOT NULL DEFAULT '[]',
     updated_at TEXT NOT NULL
 );
 """
@@ -308,6 +333,90 @@ class PlannerDB:
     def init_schema(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            self._run_migrations(conn)
+
+    @staticmethod
+    def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+        return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+    def _run_migrations(self, conn: sqlite3.Connection) -> None:
+        """Idempotently migrate existing SQLite DBs to minute-primary columns & 5-tier overrides."""
+        # 1. tasks.completed_minutes
+        task_cols = self._table_columns(conn, "tasks")
+        if "completed_minutes" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN completed_minutes INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE tasks SET completed_minutes = completed_pomodoros * 25 WHERE completed_minutes = 0 AND completed_pomodoros > 0")
+            conn.execute("UPDATE tasks SET estimated_minutes = estimated_pomodoros * 25 WHERE estimated_minutes <= 0 AND estimated_pomodoros > 0")
+
+        # 2. daily_plans.completed_minutes
+        plan_cols = self._table_columns(conn, "daily_plans")
+        if "completed_minutes" not in plan_cols:
+            conn.execute("ALTER TABLE daily_plans ADD COLUMN completed_minutes INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE daily_plans SET completed_minutes = completed_pomodoros * 25 WHERE completed_minutes = 0 AND completed_pomodoros > 0")
+
+        # 3. estimation_history minute columns
+        eh_cols = self._table_columns(conn, "estimation_history")
+        if "initial_estimated_minutes" not in eh_cols:
+            conn.execute("ALTER TABLE estimation_history ADD COLUMN initial_estimated_minutes INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE estimation_history SET initial_estimated_minutes = initial_estimated_pomodoros * 25 WHERE initial_estimated_minutes = 0")
+        if "actual_completed_minutes" not in eh_cols:
+            conn.execute("ALTER TABLE estimation_history ADD COLUMN actual_completed_minutes INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE estimation_history SET actual_completed_minutes = actual_completed_pomodoros * 25 WHERE actual_completed_minutes = 0")
+
+        # 4. task_estimation_meta minute columns
+        tem_cols = self._table_columns(conn, "task_estimation_meta")
+        if "raw_estimated_minutes" not in tem_cols:
+            conn.execute("ALTER TABLE task_estimation_meta ADD COLUMN raw_estimated_minutes INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE task_estimation_meta SET raw_estimated_minutes = raw_estimated_pomodoros * 25 WHERE raw_estimated_minutes = 0")
+        if "calibrated_estimated_minutes" not in tem_cols:
+            conn.execute("ALTER TABLE task_estimation_meta ADD COLUMN calibrated_estimated_minutes INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE task_estimation_meta SET calibrated_estimated_minutes = calibrated_estimated_pomodoros * 25 WHERE calibrated_estimated_minutes = 0")
+
+        # 5. daily_capacity_overrides: upgrade CHECK(1..4) -> CHECK(1..5), target_minutes, hint_events_json
+        ov_sql_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='daily_capacity_overrides'"
+        ).fetchone()
+        ov_sql = (ov_sql_row["sql"] or "") if ov_sql_row else ""
+        ov_cols = self._table_columns(conn, "daily_capacity_overrides")
+        if "IN (1, 2, 3, 4)" in ov_sql or "target_minutes" not in ov_cols or "hint_events_json" not in ov_cols:
+            old_rows = [dict(r) for r in conn.execute("SELECT * FROM daily_capacity_overrides").fetchall()]
+            conn.execute("DROP TABLE daily_capacity_overrides")
+            conn.execute(
+                """
+                CREATE TABLE daily_capacity_overrides (
+                    plan_date TEXT PRIMARY KEY,
+                    level INTEGER NOT NULL CHECK(level BETWEEN 1 AND 5),
+                    mode_name TEXT NOT NULL,
+                    target_pomodoros INTEGER NOT NULL DEFAULT 0,
+                    target_minutes INTEGER NOT NULL DEFAULT 150,
+                    source TEXT NOT NULL DEFAULT 'Discord',
+                    note TEXT NOT NULL DEFAULT '',
+                    hint_events_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            for r in old_rows:
+                t_min = int(r.get("target_minutes") or (int(r.get("target_pomodoros", 0)) * 25) or 150)
+                conn.execute(
+                    """
+                    INSERT INTO daily_capacity_overrides (
+                        plan_date, level, mode_name, target_pomodoros, target_minutes,
+                        source, note, hint_events_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        r["plan_date"],
+                        int(r["level"]),
+                        r["mode_name"],
+                        int(r.get("target_pomodoros", 0)),
+                        t_min,
+                        r.get("source", "Discord"),
+                        r.get("note", ""),
+                        r.get("hint_events_json", "[]"),
+                        r["updated_at"],
+                    ),
+                )
 
     def backup(self, reason: str = "auto") -> dict[str, str] | None:
         """Create a timestamped SQLite + JSON backup before bulk mutations."""
@@ -389,12 +498,40 @@ class PlannerDB:
         if not existing and task_data.get("dedupe_hash"):
             existing = self.find_task_by_dedupe_hash(task_data["dedupe_hash"])
 
+        def _resolve_minutes_pair(src: dict[str, Any], fallback_est: int = 45) -> tuple[int, int, int, int]:
+            if src.get("estimated_minutes") is not None and int(src["estimated_minutes"]) > 0:
+                est_m = max(15, int(src["estimated_minutes"]))
+            elif src.get("estimated_pomodoros") is not None and int(src["estimated_pomodoros"]) > 0:
+                est_m = max(15, int(src["estimated_pomodoros"]) * 25)
+            else:
+                est_m = max(15, fallback_est)
+
+            if src.get("completed_minutes") is not None:
+                comp_m = max(0, int(src["completed_minutes"]))
+            elif src.get("completed_pomodoros") is not None:
+                comp_m = max(0, int(src["completed_pomodoros"]) * 25)
+            else:
+                comp_m = 0
+
+            est_p = max(1, (est_m + 24) // 25)
+            comp_p = (comp_m // 25) if comp_m > 0 else 0
+            return est_m, comp_m, est_p, comp_p
+
         if existing:
             task_id = existing["id"]
-            merged = {**existing, **{k: v for k, v in task_data.items() if v is not None}}
-            est_pomo = max(1, int(merged.get("estimated_pomodoros", 2)))
-            comp_pomo = max(0, int(merged.get("completed_pomodoros", 0)))
-            est_min = est_pomo * 25
+            # If caller explicitly updates estimated_minutes without estimated_pomodoros, clear stale pomo key
+            incoming = {k: v for k, v in task_data.items() if v is not None}
+            merged = {**existing, **incoming}
+            if "estimated_minutes" in incoming and "estimated_pomodoros" not in incoming:
+                merged["estimated_pomodoros"] = max(1, (int(incoming["estimated_minutes"]) + 24) // 25)
+            elif "estimated_pomodoros" in incoming and "estimated_minutes" not in incoming:
+                merged["estimated_minutes"] = max(15, int(incoming["estimated_pomodoros"]) * 25)
+            if "completed_minutes" in incoming and "completed_pomodoros" not in incoming:
+                merged["completed_pomodoros"] = int(incoming["completed_minutes"]) // 25
+            elif "completed_pomodoros" in incoming and "completed_minutes" not in incoming:
+                merged["completed_minutes"] = max(0, int(incoming["completed_pomodoros"]) * 25)
+
+            est_min, comp_min, est_pomo, comp_pomo = _resolve_minutes_pair(merged, existing["estimated_minutes"])
             reminders = merged.get("reminders", [])
             reminders_json = (
                 json.dumps(reminders, ensure_ascii=False)
@@ -415,6 +552,7 @@ class PlannerDB:
                         estimated_pomodoros = ?,
                         completed_pomodoros = ?,
                         estimated_minutes = ?,
+                        completed_minutes = ?,
                         volume_note = ?,
                         priority = ?,
                         status = ?,
@@ -437,6 +575,7 @@ class PlannerDB:
                         est_pomo,
                         comp_pomo,
                         est_min,
+                        comp_min,
                         merged.get("volume_note", ""),
                         merged.get("priority", "中"),
                         merged.get("status", "未着手"),
@@ -452,9 +591,7 @@ class PlannerDB:
             return self.get_task(task_id), False  # type: ignore[return-value]
 
         task_id = task_data.get("id") or f"task_{uuid.uuid4().hex[:10]}"
-        est_pomo = max(1, int(task_data.get("estimated_pomodoros", 2)))
-        comp_pomo = max(0, int(task_data.get("completed_pomodoros", 0)))
-        est_min = est_pomo * 25
+        est_min, comp_min, est_pomo, comp_pomo = _resolve_minutes_pair(task_data, 45)
         reminders = task_data.get("reminders", [])
         reminders_json = json.dumps(reminders, ensure_ascii=False)
 
@@ -464,9 +601,9 @@ class PlannerDB:
                 INSERT INTO tasks (
                     id, dedupe_hash, notion_page_id, title, item_type, category, subcategory,
                     due_at, due_ambiguous, estimated_pomodoros, completed_pomodoros,
-                    estimated_minutes, volume_note, priority, status, study_method,
+                    estimated_minutes, completed_minutes, volume_note, priority, status, study_method,
                     reminders_json, source, source_ref, raw_input, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task_id,
@@ -481,6 +618,7 @@ class PlannerDB:
                     est_pomo,
                     comp_pomo,
                     est_min,
+                    comp_min,
                     task_data.get("volume_note", ""),
                     task_data.get("priority", "中"),
                     task_data.get("status", "未着手"),
@@ -498,6 +636,8 @@ class PlannerDB:
     def update_task_progress(
         self,
         task_id: str,
+        add_completed_minutes: int = 0,
+        set_completed_minutes: int | None = None,
         add_completed_pomodoros: int = 0,
         set_completed_pomodoros: int | None = None,
         status: str | None = None,
@@ -505,16 +645,21 @@ class PlannerDB:
         task = self.get_task(task_id)
         if not task:
             raise KeyError(f"Task not found: {task_id}")
-        if set_completed_pomodoros is not None:
-            new_completed = max(0, set_completed_pomodoros)
-        else:
-            new_completed = max(0, task["completed_pomodoros"] + add_completed_pomodoros)
 
+        if set_completed_minutes is not None:
+            new_comp_min = max(0, int(set_completed_minutes))
+        elif set_completed_pomodoros is not None:
+            new_comp_min = max(0, int(set_completed_pomodoros) * 25)
+        else:
+            delta_min = int(add_completed_minutes) + int(add_completed_pomodoros) * 25
+            new_comp_min = max(0, int(task["completed_minutes"]) + delta_min)
+
+        new_comp_pomo = new_comp_min // 25
         new_status = status
         if new_status is None:
-            if new_completed >= task["estimated_pomodoros"]:
+            if new_comp_min >= int(task["estimated_minutes"]):
                 new_status = "完了"
-            elif new_completed > 0:
+            elif new_comp_min > 0:
                 new_status = "進行中"
             else:
                 new_status = task["status"]
@@ -522,11 +667,15 @@ class PlannerDB:
         now_str = now_jst().isoformat()
         with self.connect() as conn:
             conn.execute(
-                "UPDATE tasks SET completed_pomodoros = ?, status = ?, updated_at = ? WHERE id = ?",
-                (new_completed, new_status, now_str, task_id),
+                """
+                UPDATE tasks
+                SET completed_minutes = ?, completed_pomodoros = ?, status = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (new_comp_min, new_comp_pomo, new_status, now_str, task_id),
             )
         updated = self.get_task(task_id)
-        if updated and updated["status"] == "完了" and updated["completed_pomodoros"] > 0:
+        if updated and updated["status"] == "完了" and updated["completed_minutes"] > 0:
             self.record_estimation_completion(updated)
         return updated  # type: ignore[return-value]
 
@@ -545,8 +694,12 @@ class PlannerDB:
             d["reminders"] = json.loads(d.get("reminders_json") or "[]")
         except json.JSONDecodeError:
             d["reminders"] = []
-        d["remaining_pomodoros"] = max(0, d["estimated_pomodoros"] - d["completed_pomodoros"])
-        d["remaining_minutes"] = d["remaining_pomodoros"] * 25
+        est_min = int(d.get("estimated_minutes") or (int(d.get("estimated_pomodoros", 2)) * 25))
+        comp_min = int(d.get("completed_minutes") or 0)
+        d["estimated_minutes"] = est_min
+        d["completed_minutes"] = comp_min
+        d["remaining_minutes"] = max(0, est_min - comp_min)
+        d["remaining_pomodoros"] = (d["remaining_minutes"] + 24) // 25 if d["remaining_minutes"] > 0 else 0
         return d
 
     # ------------------------------------------------------------------
@@ -772,20 +925,26 @@ class PlannerDB:
         plan_date: date,
         level: int,
         mode_name: str,
-        target_pomodoros: int,
+        target_minutes: int | None = None,
+        target_pomodoros: int | None = None,
         source: str = "Discord",
         note: str = "",
+        hint_events: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         now_str = now_jst().isoformat()
         iso = plan_date.isoformat()
+        t_min = int(target_minutes) if target_minutes is not None else max(30, int(target_pomodoros or 6) * 25)
+        t_pomo = int(target_pomodoros) if target_pomodoros is not None else max(1, (t_min + 24) // 25)
+        hints_json = json.dumps(hint_events or [], ensure_ascii=False)
         with self.connect() as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO daily_capacity_overrides (
-                    plan_date, level, mode_name, target_pomodoros, source, note, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    plan_date, level, mode_name, target_pomodoros, target_minutes,
+                    source, note, hint_events_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (iso, int(level), mode_name, int(target_pomodoros), source, note, now_str),
+                (iso, int(level), mode_name, t_pomo, t_min, source, note, hints_json, now_str),
             )
         return self.get_capacity_override(plan_date)  # type: ignore[return-value]
 
@@ -795,7 +954,16 @@ class PlannerDB:
                 "SELECT * FROM daily_capacity_overrides WHERE plan_date = ?",
                 (plan_date.isoformat(),),
             ).fetchone()
-            return dict(row) if row else None
+            if not row:
+                return None
+            d = dict(row)
+            try:
+                d["hint_events"] = json.loads(d.get("hint_events_json") or "[]")
+            except json.JSONDecodeError:
+                d["hint_events"] = []
+            if not d.get("target_minutes") and d.get("target_pomodoros"):
+                d["target_minutes"] = int(d["target_pomodoros"]) * 25
+            return d
 
     def clear_capacity_override(self, plan_date: date) -> bool:
         with self.connect() as conn:
@@ -807,10 +975,15 @@ class PlannerDB:
 
     def list_capacity_overrides(self) -> list[dict[str, Any]]:
         with self.connect() as conn:
-            return [
-                dict(r)
-                for r in conn.execute("SELECT * FROM daily_capacity_overrides ORDER BY plan_date ASC").fetchall()
-            ]
+            out = []
+            for r in conn.execute("SELECT * FROM daily_capacity_overrides ORDER BY plan_date ASC").fetchall():
+                d = dict(r)
+                try:
+                    d["hint_events"] = json.loads(d.get("hint_events_json") or "[]")
+                except json.JSONDecodeError:
+                    d["hint_events"] = []
+                out.append(d)
+            return out
 
     # ------------------------------------------------------------------
     # Daily plans
@@ -828,7 +1001,7 @@ class PlannerDB:
             # Preserve completed/in-progress/carried-over rows; only clear untouched future '予定' rows
             existing_rows = conn.execute(
                 """
-                SELECT id, mission_key, status, completed_pomodoros, notion_page_id, carryover_count
+                SELECT id, mission_key, status, completed_minutes, completed_pomodoros, notion_page_id, carryover_count
                 FROM daily_plans
                 WHERE plan_date >= ? AND plan_date <= ?
                 """,
@@ -837,18 +1010,21 @@ class PlannerDB:
             existing_map = {r["mission_key"]: dict(r) for r in existing_rows}
 
             for mkey, old in existing_map.items():
-                if mkey not in new_keys and old["status"] == "予定" and old["completed_pomodoros"] == 0:
+                old_done = int(old.get("completed_minutes") or (int(old.get("completed_pomodoros", 0)) * 25))
+                if mkey not in new_keys and old["status"] == "予定" and old_done == 0:
                     conn.execute("DELETE FROM daily_plans WHERE mission_key = ?", (mkey,))
 
             for plan in plans:
                 mkey = plan["mission_key"]
+                alloc_min = int(plan.get("allocated_minutes") or (int(plan.get("allocated_pomodoros", 0)) * 25))
+                alloc_pomo = int(plan.get("allocated_pomodoros") or ((alloc_min + 24) // 25 if alloc_min > 0 else 0))
                 old = existing_map.get(mkey)
                 if old:
-                    comp = old["completed_pomodoros"]
+                    comp_min = int(old.get("completed_minutes") or (int(old.get("completed_pomodoros", 0)) * 25))
                     status = old["status"]
-                    if status == "予定" and comp > 0:
+                    if status == "予定" and comp_min > 0:
                         status = "進行中"
-                    if comp >= plan["allocated_pomodoros"] and status != "完了":
+                    if alloc_min > 0 and comp_min >= alloc_min and status != "完了":
                         status = "完了"
                     conn.execute(
                         """
@@ -864,8 +1040,8 @@ class PlannerDB:
                         WHERE mission_key = ?
                         """,
                         (
-                            plan["allocated_pomodoros"],
-                            plan["allocated_minutes"],
+                            alloc_pomo,
+                            alloc_min,
                             int(bool(plan.get("is_first_step", False))),
                             plan.get("study_guide", ""),
                             status,
@@ -877,14 +1053,16 @@ class PlannerDB:
                     )
                 else:
                     plan_id = f"plan_{uuid.uuid4().hex[:10]}"
+                    comp_min = int(plan.get("completed_minutes") or (int(plan.get("completed_pomodoros", 0)) * 25))
+                    comp_pomo = comp_min // 25
                     conn.execute(
                         """
                         INSERT INTO daily_plans (
                             id, mission_key, plan_date, task_id, notion_page_id,
-                            allocated_pomodoros, allocated_minutes, completed_pomodoros,
+                            allocated_pomodoros, allocated_minutes, completed_pomodoros, completed_minutes,
                             is_first_step, study_guide, status, carryover_count,
                             adjustment_reason, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             plan_id,
@@ -892,9 +1070,10 @@ class PlannerDB:
                             plan["plan_date"],
                             plan["task_id"],
                             plan.get("notion_page_id"),
-                            plan["allocated_pomodoros"],
-                            plan["allocated_minutes"],
-                            int(plan.get("completed_pomodoros", 0)),
+                            alloc_pomo,
+                            alloc_min,
+                            comp_pomo,
+                            comp_min,
                             int(bool(plan.get("is_first_step", False))),
                             plan.get("study_guide", ""),
                             plan.get("status", "予定"),
@@ -916,13 +1095,15 @@ class PlannerDB:
                 """
                 SELECT dp.*, t.title AS task_title, t.category, t.subcategory,
                        t.item_type, t.due_at, t.priority, t.study_method,
+                       t.estimated_minutes AS task_estimated_minutes,
+                       t.completed_minutes AS task_completed_minutes,
                        t.estimated_pomodoros AS task_estimated_pomodoros,
                        t.completed_pomodoros AS task_completed_pomodoros,
                        t.notion_page_id AS task_notion_page_id
                 FROM daily_plans dp
                 JOIN tasks t ON dp.task_id = t.id
                 WHERE dp.plan_date >= ? AND dp.plan_date <= ?
-                ORDER BY dp.plan_date ASC, dp.is_first_step DESC, dp.allocated_pomodoros DESC
+                ORDER BY dp.plan_date ASC, dp.is_first_step DESC, dp.allocated_minutes DESC
                 """,
                 (start_date.isoformat(), end.isoformat()),
             ).fetchall()
@@ -930,8 +1111,12 @@ class PlannerDB:
             for r in rows:
                 d = dict(r)
                 d["is_first_step"] = bool(d["is_first_step"])
-                d["remaining_pomodoros"] = max(0, d["allocated_pomodoros"] - d["completed_pomodoros"])
-                d["remaining_minutes"] = d["remaining_pomodoros"] * 25
+                alloc_min = int(d.get("allocated_minutes") or (int(d.get("allocated_pomodoros", 0)) * 25))
+                comp_min = int(d.get("completed_minutes") or 0)
+                d["allocated_minutes"] = alloc_min
+                d["completed_minutes"] = comp_min
+                d["remaining_minutes"] = max(0, alloc_min - comp_min)
+                d["remaining_pomodoros"] = (d["remaining_minutes"] + 24) // 25 if d["remaining_minutes"] > 0 else 0
                 out.append(d)
             return out
 
@@ -939,7 +1124,8 @@ class PlannerDB:
         self,
         plan_date: date,
         task_id: str,
-        completed_pomodoros: int,
+        completed_minutes: int | None = None,
+        completed_pomodoros: int | None = None,
         status: str | None = None,
         increment_carryover: bool = False,
         adjustment_reason: str | None = None,
@@ -952,12 +1138,19 @@ class PlannerDB:
             ).fetchone()
             if not row:
                 return None
-            new_comp = max(0, completed_pomodoros)
+            if completed_minutes is not None:
+                new_comp_min = max(0, int(completed_minutes))
+            elif completed_pomodoros is not None:
+                new_comp_min = max(0, int(completed_pomodoros) * 25)
+            else:
+                new_comp_min = int(row["completed_minutes"] or 0)
+            new_comp_pomo = new_comp_min // 25
+            alloc_min = int(row["allocated_minutes"] or (int(row["allocated_pomodoros"]) * 25))
             new_status = status
             if new_status is None:
-                if new_comp >= row["allocated_pomodoros"]:
+                if alloc_min > 0 and new_comp_min >= alloc_min:
                     new_status = "完了"
-                elif new_comp > 0:
+                elif new_comp_min > 0:
                     new_status = "進行中"
                 else:
                     new_status = "予定"
@@ -966,11 +1159,11 @@ class PlannerDB:
             conn.execute(
                 """
                 UPDATE daily_plans
-                SET completed_pomodoros = ?, status = ?, carryover_count = ?,
+                SET completed_minutes = ?, completed_pomodoros = ?, status = ?, carryover_count = ?,
                     adjustment_reason = ?, updated_at = ?
                 WHERE mission_key = ?
                 """,
-                (new_comp, new_status, carry, reason, now_jst().isoformat(), mkey),
+                (new_comp_min, new_comp_pomo, new_status, carry, reason, now_jst().isoformat(), mkey),
             )
         plans = self.list_daily_plans(plan_date, plan_date)
         for p in plans:
@@ -1666,23 +1859,32 @@ class PlannerDB:
     def save_task_estimation_meta(
         self,
         task_id: str,
-        raw_estimated_pomodoros: int,
-        calibrated_estimated_pomodoros: int,
+        raw_estimated_minutes: int | None = None,
+        calibrated_estimated_minutes: int | None = None,
         calibration_factor: float = 1.0,
         calibration_basis: str = "",
+        raw_estimated_pomodoros: int | None = None,
+        calibrated_estimated_pomodoros: int | None = None,
     ) -> None:
+        raw_m = max(15, int(raw_estimated_minutes if raw_estimated_minutes is not None else (raw_estimated_pomodoros or 2) * 25))
+        cal_m = max(15, int(calibrated_estimated_minutes if calibrated_estimated_minutes is not None else (calibrated_estimated_pomodoros or 2) * 25))
+        raw_p = int(raw_estimated_pomodoros) if raw_estimated_pomodoros is not None else max(1, (raw_m + 24) // 25)
+        cal_p = int(calibrated_estimated_pomodoros) if calibrated_estimated_pomodoros is not None else max(1, (cal_m + 24) // 25)
         with self.connect() as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO task_estimation_meta (
                     task_id, raw_estimated_pomodoros, calibrated_estimated_pomodoros,
+                    raw_estimated_minutes, calibrated_estimated_minutes,
                     calibration_factor, calibration_basis, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task_id,
-                    max(1, int(raw_estimated_pomodoros)),
-                    max(1, int(calibrated_estimated_pomodoros)),
+                    raw_p,
+                    cal_p,
+                    raw_m,
+                    cal_m,
                     float(calibration_factor),
                     calibration_basis,
                     now_jst().isoformat(),
@@ -1700,18 +1902,28 @@ class PlannerDB:
     def record_estimation_completion(
         self,
         task: dict[str, Any],
+        initial_estimated_minutes: int | None = None,
         initial_estimated_pomodoros: int | None = None,
     ) -> dict[str, Any] | None:
-        actual = int(task.get("completed_pomodoros", 0))
-        if actual <= 0:
+        actual_min = int(task.get("completed_minutes") or (int(task.get("completed_pomodoros", 0)) * 25))
+        if actual_min <= 0:
             return None
         meta = self.get_task_estimation_meta(task["id"])
-        initial = int(
-            initial_estimated_pomodoros
-            or (meta["raw_estimated_pomodoros"] if meta else task.get("estimated_pomodoros", 1))
-        )
-        initial = max(1, initial)
-        ratio = round(actual / initial, 4)
+        if initial_estimated_minutes is not None:
+            initial_min = int(initial_estimated_minutes)
+        elif initial_estimated_pomodoros is not None:
+            initial_min = int(initial_estimated_pomodoros) * 25
+        elif meta and int(meta.get("raw_estimated_minutes") or 0) > 0:
+            initial_min = int(meta["raw_estimated_minutes"])
+        elif meta and int(meta.get("raw_estimated_pomodoros") or 0) > 0:
+            initial_min = int(meta["raw_estimated_pomodoros"]) * 25
+        else:
+            initial_min = int(task.get("estimated_minutes") or (int(task.get("estimated_pomodoros", 2)) * 25))
+
+        initial_min = max(15, initial_min)
+        initial_p = max(1, (initial_min + 24) // 25)
+        actual_p = max(1, (actual_min + 24) // 25)
+        ratio = round(actual_min / initial_min, 4)
         now_str = now_jst().isoformat()
         eid = f"est_{uuid.uuid4().hex[:10]}"
         with self.connect() as conn:
@@ -1719,14 +1931,17 @@ class PlannerDB:
                 """
                 INSERT INTO estimation_history (
                     id, task_id, category, item_type,
-                    initial_estimated_pomodoros, actual_completed_pomodoros, ratio, recorded_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    initial_estimated_pomodoros, actual_completed_pomodoros,
+                    initial_estimated_minutes, actual_completed_minutes,
+                    ratio, recorded_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(task_id) DO UPDATE SET
                     actual_completed_pomodoros = excluded.actual_completed_pomodoros,
+                    actual_completed_minutes = excluded.actual_completed_minutes,
                     ratio = excluded.ratio,
                     recorded_at = excluded.recorded_at
                 """,
-                (eid, task["id"], task["category"], task["item_type"], initial, actual, ratio, now_str),
+                (eid, task["id"], task["category"], task["item_type"], initial_p, actual_p, initial_min, actual_min, ratio, now_str),
             )
             row = conn.execute(
                 "SELECT * FROM estimation_history WHERE task_id = ?",

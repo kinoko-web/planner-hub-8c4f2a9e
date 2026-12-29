@@ -97,6 +97,7 @@ def generate_due_recurring_tasks(
             hh, mm = (int(x) for x in due_time.split(":"))
             due_iso = datetime(due_d.year, due_d.month, due_d.day, hh, mm, tzinfo=JST).isoformat()
 
+            est_min = int(rule.get("estimated_minutes") or (int(rule.get("estimated_pomodoros", 1)) * 25))
             res = intake_memo(
                 db,
                 raw_text=rule["title"],
@@ -109,7 +110,7 @@ def generate_due_recurring_tasks(
                     "subcategory": rule.get("subcategory"),
                     "item_type": rule.get("item_type", "タスク"),
                     "priority": rule.get("priority", "中"),
-                    "estimated_pomodoros": int(rule.get("estimated_pomodoros", 1)),
+                    "estimated_minutes": max(15, est_min),
                     "due_at": due_iso,
                     "due_ambiguous": False,
                 },
@@ -143,6 +144,7 @@ def add_recurring_rule(
     data = load_recurring_rules(rules_path)
     rules = data.setdefault("rules", [])
     rule_id = rule.get("id") or f"rec_{uuid.uuid4().hex[:8]}"
+    est_min = int(rule.get("estimated_minutes") or (int(rule.get("estimated_pomodoros", 1)) * 25))
     entry = {
         "id": rule_id,
         "title": rule["title"],
@@ -150,7 +152,7 @@ def add_recurring_rule(
         "subcategory": rule.get("subcategory"),
         "item_type": rule.get("item_type", "タスク"),
         "priority": rule.get("priority", "中"),
-        "estimated_pomodoros": max(1, int(rule.get("estimated_pomodoros", 1))),
+        "estimated_minutes": max(15, est_min),
         "frequency": rule["frequency"],
         "due_time": rule.get("due_time", "23:59"),
         "lead_days": max(0, int(rule.get("lead_days", 1))),
@@ -260,7 +262,7 @@ def detect_and_handle_recurring_command(
             anchor = ref_date + timedelta(days=diff)
             freq_fields = {"frequency": "biweekly", "anchor_date": anchor.isoformat(), "lead_days": 1}
 
-    # Reuse existing deterministic parser for category/subcategory/pomodoros classification
+    # Reuse existing deterministic parser for category/subcategory/minutes classification
     parsed = parse_memo(body, now=now_jst(), source="Discord")
     new_rule = add_recurring_rule(
         {
@@ -269,7 +271,7 @@ def detect_and_handle_recurring_command(
             "subcategory": parsed.get("subcategory"),
             "item_type": parsed["item_type"],
             "priority": parsed["priority"],
-            "estimated_pomodoros": parsed["estimated_pomodoros"],
+            "estimated_minutes": parsed["estimated_minutes"],
             **freq_fields,
         },
         rules_path=rules_path,

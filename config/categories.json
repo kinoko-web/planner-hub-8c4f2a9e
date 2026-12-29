@@ -158,8 +158,8 @@
     "勉強テーマ": [168, 96, 72, 24, 3]
   },
   "reminder_alert_days_before": 4,
-  "default_pomodoros_by_type": {
-    "タスク": 2,
-    "勉強テーマ": 4
+  "default_minutes_by_type": {
+    "タスク": 45,
+    "勉強テーマ": 90
   }
 }

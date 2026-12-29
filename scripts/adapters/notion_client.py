@@ -3,7 +3,12 @@ Notion REST API adapter for the 2-database lightweight free-plan architecture:
   - DB 1: タスク＆勉強マスター (NOTION_TASKS_DB_ID)
   - DB 2: 日別ミッション＆ログ (NOTION_DAILY_DB_ID)
 
-SAFETY INVARIANT: Never deletes or archives existing Notion pages automatically.
+Minute-unification compatibility:
+  - Always writes minute columns (`推定所要時間(分)` in DB①, `割当時間(分)` in DB②).
+  - Inspects existing DB schema once per run (`GET /databases/{id}`) so optional new columns
+    (`実績時間(分)`, `完了時間(分)`) are written automatically if the user adds them, while
+    never deleting or breaking if legacy pomodoro columns still exist or were hidden/removed.
+SAFETY INVARIANT: Never deletes or archives existing Notion pages or properties automatically.
 """
 
 from __future__ import annotations
@@ -15,11 +20,12 @@ from datetime import date
 from typing import Any
 
 from scripts.core.config import get_env, now_jst
-from scripts.core.db import PlannerDB
+from scripts.core.db import PlannerDB, format_minutes_ja
 from scripts.core.parser import build_default_reminders, compute_dedupe_hash
 from scripts.core.study_advisor import recommend_study_method
 
 NOTION_BASE = "https://api.notion.com/v1"
+_DB_SCHEMA_CACHE: dict[str, set[str]] = {}
 
 
 def _notion_request(method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -50,6 +56,19 @@ def _notion_request(method: str, path: str, payload: dict[str, Any] | None = Non
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"Notion API {method} {path} failed ({exc.code}): {detail}") from exc
+
+
+def _get_db_property_names(database_id: str) -> set[str] | None:
+    """Fetch existing property names of a Notion database (cached per process)."""
+    if database_id in _DB_SCHEMA_CACHE:
+        return _DB_SCHEMA_CACHE[database_id]
+    try:
+        info = _notion_request("GET", f"/databases/{database_id}")
+        names = set((info.get("properties") or {}).keys())
+        _DB_SCHEMA_CACHE[database_id] = names
+        return names
+    except Exception:
+        return None
 
 
 def _rich_text(value: str) -> dict[str, Any]:
@@ -83,14 +102,17 @@ def _extract_plain(prop: dict[str, Any] | None) -> str:
     return ""
 
 
-def _extract_number(prop: dict[str, Any] | None, default: int = 0) -> int:
+def _extract_number(prop: dict[str, Any] | None, default: int | None = 0) -> int | None:
     if not prop or prop.get("type") != "number" or prop.get("number") is None:
         return default
     return int(prop["number"])
 
 
-def build_task_notion_properties(task: dict[str, Any]) -> dict[str, Any]:
-    """Map local SQLite task record to Notion DB① properties."""
+def build_task_notion_properties(
+    task: dict[str, Any],
+    existing_props: set[str] | None = None,
+) -> dict[str, Any]:
+    """Map local SQLite task record to Notion DB① properties (minute-first, legacy-safe)."""
     now_iso = now_jst().isoformat()
     upcoming = [
         r["remind_at"]
@@ -98,6 +120,7 @@ def build_task_notion_properties(task: dict[str, Any]) -> dict[str, Any]:
         if r.get("remind_at") and r["remind_at"] >= now_iso
     ]
     next_rem = upcoming[0] if upcoming else (task["reminders"][0]["remind_at"] if task.get("reminders") else None)
+
     props: dict[str, Any] = {
         "タイトル": _title_prop(task["title"]),
         "種別": _select_prop(task["item_type"]),
@@ -106,8 +129,6 @@ def build_task_notion_properties(task: dict[str, Any]) -> dict[str, Any]:
         "期限・テスト日": _date_prop(task.get("due_at")),
         "ステータス": _select_prop(task["status"]),
         "優先度": _select_prop(task["priority"]),
-        "必要ポモドーロ数": {"number": int(task["estimated_pomodoros"])},
-        "完了ポモドーロ数": {"number": int(task["completed_pomodoros"])},
         "推定所要時間(分)": {"number": int(task["estimated_minutes"])},
         "必要量メモ": _rich_text(task.get("volume_note", "")),
         "おすすめ勉強法": _rich_text(task.get("study_method", "")),
@@ -115,23 +136,31 @@ def build_task_notion_properties(task: dict[str, Any]) -> dict[str, Any]:
         "入力元": _select_prop(task.get("source", "Antigravity")),
         "ローカルID": _rich_text(task["id"]),
     }
+
+    # Optional minute actual column if user added it in Notion DB①
+    if existing_props is not None:
+        if "完了時間(分)" in existing_props:
+            props["完了時間(分)"] = {"number": int(task.get("completed_minutes", 0))}
+        if "実績時間(分)" in existing_props:
+            props["実績時間(分)"] = {"number": int(task.get("completed_minutes", 0))}
+        # Only send properties that actually exist in the user's DB
+        props = {k: v for k, v in props.items() if k in existing_props}
     return props
 
 
 def build_daily_plan_notion_properties(
     plan: dict[str, Any],
     availability_note: str = "",
+    existing_props: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Map local daily_plan row to Notion DB② properties."""
+    """Map local daily_plan row to Notion DB② properties (minute-first, legacy-safe)."""
     d_short = plan["plan_date"][5:].replace("-", "/")
     props: dict[str, Any] = {
         "ミッション名": _title_prop(f"[{d_short}] {plan['task_title']}"),
         "実施日": _date_prop(plan["plan_date"]),
         "カテゴリ": _select_prop(plan["category"]),
         "最初の一手": {"checkbox": bool(plan.get("is_first_step", False))},
-        "割当ポモドーロ数": {"number": int(plan["allocated_pomodoros"])},
         "割当時間(分)": {"number": int(plan["allocated_minutes"])},
-        "実績ポモドーロ数": {"number": int(plan["completed_pomodoros"])},
         "実施ステータス": _select_prop(plan["status"]),
         "今日の勉強法ガイド": _rich_text(plan.get("study_guide", "")),
         "繰越回数": {"number": int(plan.get("carryover_count", 0))},
@@ -140,11 +169,16 @@ def build_daily_plan_notion_properties(
     }
     if plan.get("task_notion_page_id"):
         props["対象タスク"] = {"relation": [{"id": plan["task_notion_page_id"]}]}
+
+    if existing_props is not None:
+        if "実績時間(分)" in existing_props:
+            props["実績時間(分)"] = {"number": int(plan.get("completed_minutes", 0))}
+        props = {k: v for k, v in props.items() if k in existing_props}
     return props
 
 
 def pull_tasks_from_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, Any]:
-    """Import directly-added or edited Notion DB① tasks into local SQLite."""
+    """Import directly-added or edited Notion DB① tasks into local SQLite (minute-first)."""
     tasks_db_id = get_env("NOTION_TASKS_DB_ID")
     if not tasks_db_id:
         raise ValueError("NOTION_TASKS_DB_ID is not set in .env.")
@@ -179,8 +213,24 @@ def pull_tasks_from_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, An
         due_at = _extract_plain(props.get("期限・テスト日")) or None
         status = _extract_plain(props.get("ステータス")) or "未着手"
         priority = _extract_plain(props.get("優先度")) or "中"
-        est_pomo = max(1, _extract_number(props.get("必要ポモドーロ数"), 2))
-        comp_pomo = max(0, _extract_number(props.get("完了ポモドーロ数"), 0))
+
+        # Prefer minute columns; gracefully fall back to legacy pomodoro columns if present
+        est_min_val = _extract_number(props.get("推定所要時間(分)"), None)
+        if est_min_val is not None and est_min_val > 0:
+            est_minutes = max(15, est_min_val)
+        else:
+            legacy_p = _extract_number(props.get("必要ポモドーロ数"), None)
+            est_minutes = max(15, (legacy_p * 25) if (legacy_p and legacy_p > 0) else (90 if item_type == "勉強テーマ" else 45))
+
+        comp_min_val = _extract_number(props.get("完了時間(分)"), None)
+        if comp_min_val is None:
+            comp_min_val = _extract_number(props.get("実績時間(分)"), None)
+        if comp_min_val is not None:
+            comp_minutes = max(0, comp_min_val)
+        else:
+            legacy_cp = _extract_number(props.get("完了ポモドーロ数"), None)
+            comp_minutes = max(0, (legacy_cp * 25) if legacy_cp else 0)
+
         volume_note = _extract_plain(props.get("必要量メモ"))
         study_method = _extract_plain(props.get("おすすめ勉強法"))
         local_id = _extract_plain(props.get("ローカルID")) or None
@@ -199,8 +249,8 @@ def pull_tasks_from_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, An
             "subcategory": subcat if category == "サークル仕事" else None,
             "due_at": due_at,
             "due_ambiguous": False,
-            "estimated_pomodoros": est_pomo,
-            "completed_pomodoros": comp_pomo,
+            "estimated_minutes": est_minutes,
+            "completed_minutes": comp_minutes,
             "volume_note": volume_note,
             "priority": priority if priority in ("高", "中", "低") else "中",
             "status": status if status in ("未着手", "進行中", "完了", "保留") else "未着手",
@@ -212,7 +262,7 @@ def pull_tasks_from_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, An
         }
         if not dry_run:
             saved_task, created = db.upsert_task(payload)
-            if saved_task["status"] == "完了" and saved_task["completed_pomodoros"] > 0:
+            if saved_task["status"] == "完了" and saved_task["completed_minutes"] > 0:
                 db.record_estimation_completion(saved_task)
             if created:
                 imported += 1
@@ -230,13 +280,14 @@ def push_tasks_to_notion(db: PlannerDB, dry_run: bool = False) -> dict[str, Any]
     if not tasks_db_id and not dry_run:
         raise ValueError("NOTION_TASKS_DB_ID is not set in .env.")
 
+    existing_props = _get_db_property_names(tasks_db_id) if (not dry_run and tasks_db_id) else None
     tasks = db.list_tasks()
     created = 0
     updated = 0
     previews: list[dict[str, Any]] = []
 
     for task in tasks:
-        props = build_task_notion_properties(task)
+        props = build_task_notion_properties(task, existing_props=existing_props)
         if dry_run:
             previews.append({"action": "update" if task.get("notion_page_id") else "create", "task_id": task["id"], "properties": props})
             continue
@@ -266,6 +317,7 @@ def push_daily_plans_to_notion(
     if not daily_db_id and not dry_run:
         raise ValueError("NOTION_DAILY_DB_ID is not set in .env.")
 
+    existing_props = _get_db_property_names(daily_db_id) if (not dry_run and daily_db_id) else None
     plans = db.list_daily_plans(start_date, end_date)
     created = 0
     updated = 0
@@ -275,10 +327,11 @@ def push_daily_plans_to_notion(
         avail = db.get_daily_availability(date.fromisoformat(plan["plan_date"]))
         avail_note = ""
         if avail:
-            mode = avail.get("capacity_mode", "ふつう日")
+            mode = avail.get("capacity_mode", "普通日")
+            mins_label = format_minutes_ja(int(avail.get("available_minutes", 0)))
             slots = " / ".join(f"{s['start']}-{s['end']}" for s in avail.get("free_slots", [])[:3])
-            avail_note = f"{mode}({avail['available_pomodoros']}ポモ)｜{slots}" if slots else f"{mode}({avail['available_pomodoros']}ポモ)"
-        props = build_daily_plan_notion_properties(plan, avail_note)
+            avail_note = f"{mode}({mins_label})｜{slots}" if slots else f"{mode}({mins_label})"
+        props = build_daily_plan_notion_properties(plan, avail_note, existing_props=existing_props)
 
         if dry_run:
             previews.append({"action": "update" if plan.get("notion_page_id") else "create", "mission_key": plan["mission_key"], "properties": props})

@@ -1,15 +1,14 @@
 """
-Deterministic estimation error calibrator.
+Deterministic estimation error calibrator (minute-based).
 
-- Records ratio (`actual_completed_pomodoros / initial_estimated_pomodoros`) upon task completion.
+- Records ratio (`actual_completed_minutes / initial_estimated_minutes`) upon task completion.
 - Once >= 3 recent completed tasks exist for a category (fallback: item_type),
   computes the outlier-resistant median multiplier clamped strictly to [0.7, 2.0].
-- Automatically adjusts initial estimates on new task intake and supplies a subtle notice.
+- Automatically adjusts initial minute estimates (rounded to 15-min steps) on new task intake.
 """
 
 from __future__ import annotations
 
-import math
 import statistics
 from typing import Any
 
@@ -19,6 +18,12 @@ MIN_SAMPLES = 3
 HISTORY_WINDOW = 15
 MIN_FACTOR = 0.7
 MAX_FACTOR = 2.0
+ROUND_STEP_MINUTES = 15
+
+
+def round_to_step_minutes(minutes: float, step: int = ROUND_STEP_MINUTES) -> int:
+    """Round a positive duration to clean 15-minute increments (minimum 15 min)."""
+    return max(step, int(round(minutes / float(step))) * step)
 
 
 def get_calibration_factor(
@@ -73,34 +78,49 @@ def get_calibration_factor(
     }
 
 
-def calibrate_pomodoros(
+def calibrate_minutes(
     db: PlannerDB,
-    raw_pomodoros: int,
+    raw_minutes: int,
     category: str,
     item_type: str,
 ) -> dict[str, Any]:
-    """Apply median calibration factor to a raw pomodoro estimate."""
-    raw = max(1, int(raw_pomodoros))
+    """Apply median calibration factor to a raw minute estimate."""
+    raw = max(ROUND_STEP_MINUTES, int(raw_minutes))
     info = get_calibration_factor(db, category=category, item_type=item_type)
     if not info["applied"]:
         return {
             "applied": False,
-            "raw_pomodoros": raw,
-            "calibrated_pomodoros": raw,
+            "raw_minutes": raw,
+            "calibrated_minutes": raw,
             "factor": 1.0,
             "basis": "",
             "note": "",
         }
 
     factor = float(info["factor"])
-    calibrated = max(1, int(math.ceil(raw * factor - 1e-9)))
+    calibrated = round_to_step_minutes(raw * factor)
     factor_disp = f"{factor:.1f}"
     note = f"過去の実績（約{factor_disp}倍・{info['basis']}）をもとに見積もりました"
     return {
         "applied": True,
-        "raw_pomodoros": raw,
-        "calibrated_pomodoros": calibrated,
+        "raw_minutes": raw,
+        "calibrated_minutes": calibrated,
         "factor": factor,
         "basis": info["basis"],
         "note": note,
+    }
+
+
+def calibrate_pomodoros(
+    db: PlannerDB,
+    raw_pomodoros: int,
+    category: str,
+    item_type: str,
+) -> dict[str, Any]:
+    """Backward-compatible wrapper delegating to minute-based calibration."""
+    res = calibrate_minutes(db, max(1, int(raw_pomodoros)) * 25, category, item_type)
+    return {
+        **res,
+        "raw_pomodoros": max(1, int(raw_pomodoros)),
+        "calibrated_pomodoros": max(1, (res["calibrated_minutes"] + 24) // 25),
     }

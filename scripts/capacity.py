@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI entrypoint for inspecting or overriding the 4-tier daily capacity mode."""
+"""CLI entrypoint for inspecting or overriding the 5-tier daily capacity mode (minutes) & Discord schedule hints."""
 
 from __future__ import annotations
 
@@ -20,22 +20,26 @@ from scripts.core.planner import generate_study_plan, refresh_availability_horiz
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Inspect or override 4-tier flexible daily capacity mode.")
+    parser = argparse.ArgumentParser(description="Inspect or override 5-tier flexible daily capacity mode (minutes).")
     parser.add_argument("--db", help="Optional SQLite DB path override")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_show = sub.add_parser("show", help="Show estimated/overridden capacity mode for a date")
     p_show.add_argument("--date", help="Date YYYY-MM-DD (default: today JST)")
 
-    p_set = sub.add_parser("set", help="Set manual capacity level (1..4) and immediately replan")
-    p_set.add_argument("--level", type=int, required=True, choices=[1, 2, 3, 4])
+    p_set = sub.add_parser("set", help="Set manual capacity level (1..5) or explicit minutes and immediately replan")
+    p_set.add_argument("--level", type=int, choices=[1, 2, 3, 4, 5])
+    p_set.add_argument("--minutes", type=int, help="Explicit usable minutes (e.g. 120)")
     p_set.add_argument("--date", help="Date YYYY-MM-DD (default: today JST)")
     p_set.add_argument("--note", default="")
 
     p_clear = sub.add_parser("clear", help="Clear manual override and revert to calendar estimate")
     p_clear.add_argument("--date", help="Date YYYY-MM-DD (default: today JST)")
 
-    p_rep = sub.add_parser("reply", help="Test a Discord 1-char or short capacity reply (e.g. '1', '明日2', '今日ムリ')")
+    p_rep = sub.add_parser(
+        "reply",
+        help="Test a Discord capacity/schedule hint message (e.g. '明日は3限まで授業で18時からバイト', '明日は120分くらい', '2')",
+    )
     p_rep.add_argument("--text", required=True)
     p_rep.add_argument("--now", help="Optional reference ISO datetime in JST")
 
@@ -47,8 +51,17 @@ def main() -> None:
         avails = refresh_availability_horizon(db, d, horizon_days=1)
         print(json.dumps(avails[d], ensure_ascii=False, indent=2))
     elif args.command == "set":
+        if args.level is None and args.minutes is None:
+            parser.error("Provide --level (1..5) and/or --minutes.")
         d = date.fromisoformat(args.date) if args.date else today_jst()
-        res = apply_capacity_override(db, target_date=d, level=args.level, source="Antigravity", note=args.note)
+        res = apply_capacity_override(
+            db,
+            target_date=d,
+            level=args.level,
+            target_minutes=args.minutes,
+            source="Antigravity",
+            note=args.note,
+        )
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.command == "clear":
         d = date.fromisoformat(args.date) if args.date else today_jst()

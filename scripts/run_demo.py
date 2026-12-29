@@ -56,8 +56,8 @@ def run_demo() -> None:
     t_avail = cal_res["today_availability"]
     print(f"対象日({t_avail['plan_date']})の予定: {t_avail['busy_summary']}")
     print(
-        f"空き作業キャパ: {t_avail['available_pomodoros']}ポモ"
-        f"（{t_avail['available_pomodoros'] * 25}分）｜空き枠: {t_avail['free_slots']}"
+        f"余力モード: {t_avail['capacity_mode']}（{t_avail['available_minutes']}分）"
+        f"｜空き枠: {t_avail['free_slots']}"
     )
 
     print("\n" + "=" * 72)
@@ -110,7 +110,7 @@ def run_demo() -> None:
     assert resolved_res["status"] == "registered"
 
     print("\n" + "=" * 72)
-    print("STEP 3: 07:30 朝の作戦会議プレビュー（逆算配分＋勉強法＋最初の25分）")
+    print("STEP 3: 07:30 朝の作戦会議プレビュー（逆算配分＋勉強法＋最初の一手）")
     print("=" * 72)
     morning = prepare_and_send_notification(
         db, slot="morning", target_date=demo_date, channel="both", dry_run=True
@@ -120,14 +120,14 @@ def run_demo() -> None:
     print("\n--- [LINE Messaging API 07:30] ---")
     print(morning["messages"]["line"])
 
-    # Simulate partial daytime progress: finish 2 pomodoros on the first allocated task
+    # Simulate partial daytime progress: finish 45 min on the first allocated task
     today_plans = db.list_daily_plans(demo_date, demo_date)
     if today_plans:
         first_plan = today_plans[0]
-        done_today = min(2, first_plan["allocated_pomodoros"])
-        db.update_daily_plan_progress(demo_date, first_plan["task_id"], completed_pomodoros=done_today)
-        db.update_task_progress(first_plan["task_id"], add_completed_pomodoros=done_today)
-        print(f"\n[日中進捗シミュレート] 「{first_plan['task_title']}」を {done_today}ポモ({done_today*25}分) 完了記録")
+        done_today = min(45, first_plan["allocated_minutes"])
+        db.update_daily_plan_progress(demo_date, first_plan["task_id"], completed_minutes=done_today)
+        db.update_task_progress(first_plan["task_id"], add_completed_minutes=done_today)
+        print(f"\n[日中進捗シミュレート] 「{first_plan['task_title']}」を {done_today}分 完了記録")
 
     print("\n" + "=" * 72)
     print("STEP 4: 18:00 夕方の進捗＆期限チェック＋明日へ回す調整案プレビュー")

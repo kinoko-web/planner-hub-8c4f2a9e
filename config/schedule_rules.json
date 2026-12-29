@@ -1,12 +1,14 @@
 {
   "timezone": "Asia/Tokyo",
-  "pomodoro_minutes": 25,
+  "allocation_unit_minutes": 15,
+  "min_task_chunk_minutes": 15,
+  "max_task_minutes_per_day": 120,
+  "streak_min_minutes": 15,
   "break_minutes": 5,
-  "slot_minutes": 30,
   "event_buffer_minutes": 15,
-  "free_time_efficiency": 0.55,
-  "busy_fatigue_ratio": 0.25,
-  "evening_max_pomodoros": 3,
+  "free_time_efficiency": 0.45,
+  "busy_fatigue_ratio": 0.08,
+  "evening_max_minutes": 90,
   "active_windows": {
     "weekday": {
       "start": "08:00",
@@ -34,40 +36,79 @@
   "capacity_modes": {
     "1": {
       "name": "ほぼ無理日",
-      "short_label": "最低限",
+      "short_label": "ほぼ無理",
+      "target_minutes": 30,
       "min_effective_minutes": 0,
-      "max_effective_minutes": 25,
-      "min_pomodoros": 1,
-      "max_pomodoros": 1,
-      "default_pomodoros": 1
+      "max_effective_minutes": 49
     },
     "2": {
       "name": "バタバタ日",
-      "short_label": "軽め",
-      "min_effective_minutes": 26,
-      "max_effective_minutes": 59,
-      "min_pomodoros": 2,
-      "max_pomodoros": 2,
-      "default_pomodoros": 2
+      "short_label": "バタバタ",
+      "target_minutes": 90,
+      "min_effective_minutes": 50,
+      "max_effective_minutes": 124
     },
     "3": {
-      "name": "ふつう日",
-      "short_label": "ふつう",
-      "min_effective_minutes": 60,
-      "max_effective_minutes": 119,
-      "min_pomodoros": 3,
-      "max_pomodoros": 4,
-      "default_pomodoros": 4
+      "name": "普通日",
+      "short_label": "普通",
+      "target_minutes": 150,
+      "min_effective_minutes": 125,
+      "max_effective_minutes": 265
     },
     "4": {
-      "name": "がっつり日",
-      "short_label": "がっつり",
-      "min_effective_minutes": 120,
-      "max_effective_minutes": 180,
-      "min_pomodoros": 5,
-      "max_pomodoros": 7,
-      "default_pomodoros": 6
+      "name": "がっつり日（平日）",
+      "short_label": "がっつり(平日)",
+      "target_minutes": 210,
+      "min_effective_minutes": 266,
+      "max_effective_minutes": 999
+    },
+    "5": {
+      "name": "がっつり日（休日）",
+      "short_label": "がっつり(休日)",
+      "target_minutes": 240,
+      "min_effective_minutes": 266,
+      "max_effective_minutes": 999
     }
+  },
+  "university_periods": {
+    "1": { "start": "09:00", "end": "10:30" },
+    "2": { "start": "10:40", "end": "12:10" },
+    "3": { "start": "13:10", "end": "14:40" },
+    "4": { "start": "14:50", "end": "16:20" },
+    "5": { "start": "16:30", "end": "18:00" },
+    "6": { "start": "18:10", "end": "19:40" }
+  },
+  "hint_activity_durations_minutes": {
+    "バイト": 240,
+    "アルバイト": 240,
+    "シフト": 240,
+    "遊び": 360,
+    "遊ぶ": 360,
+    "お出かけ": 360,
+    "デート": 360,
+    "ライブ": 360,
+    "公演": 360,
+    "飲み": 180,
+    "ご飯": 150,
+    "ごはん": 150,
+    "ランチ": 150,
+    "ディナー": 150,
+    "食事": 150,
+    "サークル": 180,
+    "リハ": 180,
+    "部活": 180,
+    "ゼミ": 120,
+    "実験": 180,
+    "講義": 90,
+    "授業": 90,
+    "打ち合わせ": 90,
+    "打合せ": 90,
+    "MTG": 90,
+    "ミーティング": 90,
+    "病院": 120,
+    "歯医者": 90,
+    "美容院": 120,
+    "買い物": 120
   },
   "all_day_event_rules": {
     "heavy_keywords": [
@@ -121,12 +162,11 @@
       "期限"
     ]
   },
-  "daily_max_pomodoros": {
-    "weekday": 7,
-    "weekend": 7
+  "daily_max_minutes": {
+    "weekday": 210,
+    "weekend": 240
   },
-  "min_slot_minutes": 25,
-  "max_pomodoros_per_task_per_day": 4,
+  "min_slot_minutes": 15,
   "evening_cutoff_hour": 22,
   "planning_horizon_days": 14,
   "backup_retention_count": 30

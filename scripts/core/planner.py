@@ -1,43 +1,17 @@
-"""Deterministic availability calculator, backward study planner, and carryover engine."""
+"""Deterministic availability calculator, backward study planner (minute-based), and carryover engine."""
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+import math
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from .config import JST, load_schedule_rules, parse_iso_jst
-from .db import PlannerDB
+from .db import PlannerDB, format_minutes_ja
 from .study_advisor import build_daily_study_guide
 
 DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 PRIORITY_WEIGHT = {"高": 3.0, "中": 2.0, "低": 1.0}
-
-
-def _parse_hhmm(target_date: date, hhmm: str) -> datetime:
-    h, m = (int(x) for x in hhmm.split(":"))
-    return datetime(target_date.year, target_date.month, target_date.day, h, m, tzinfo=JST)
-
-
-def _merge_intervals(intervals: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
-    if not intervals:
-        return []
-    ordered = sorted(intervals, key=lambda x: x[0])
-    merged = [ordered[0]]
-    for start, end in ordered[1:]:
-        prev_start, prev_end = merged[-1]
-        if start <= prev_end:
-            merged[-1] = (prev_start, max(prev_end, end))
-        else:
-            merged.append((start, end))
-    return merged
-
-
-def _clip_interval(
-    start: datetime, end: datetime, win_start: datetime, win_end: datetime
-) -> tuple[datetime, datetime] | None:
-    s = max(start, win_start)
-    e = min(end, win_end)
-    return (s, e) if e > s else None
 
 
 def compute_availability_for_date(
@@ -48,7 +22,7 @@ def compute_availability_for_date(
     window_end_override: datetime | None = None,
     override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Calculate flexible 4-tier daily capacity (55% conservative + smart all-day + override)."""
+    """Calculate flexible 5-tier daily capacity in minutes (30/90/150/210/240m + smart all-day + override)."""
     from .capacity import estimate_daily_capacity
 
     return estimate_daily_capacity(
@@ -66,7 +40,7 @@ def refresh_availability_horizon(
     start_date: date,
     horizon_days: int = 14,
 ) -> dict[date, dict[str, Any]]:
-    """Compute and cache 4-tier daily availability for [start_date, start_date + horizon_days - 1]."""
+    """Compute and cache 5-tier daily availability for [start_date, start_date + horizon_days - 1]."""
     rules = load_schedule_rules()
     end_date = start_date + timedelta(days=horizon_days - 1)
     events = db.list_calendar_events(start_date, end_date)
@@ -80,14 +54,20 @@ def refresh_availability_horizon(
     return result
 
 
+def _round_up_unit(minutes: int, unit: int) -> int:
+    if minutes <= 0:
+        return 0
+    return int(math.ceil(minutes / float(unit))) * unit
+
+
 def _score_task_for_day(
     task: dict[str, Any],
-    remaining_pomos: int,
+    remaining_minutes: int,
     day: date,
     carryover_count: int,
     horizon_days: int,
 ) -> tuple[float, int | None]:
-    """Deterministic backward-scheduling urgency & pace score."""
+    """Deterministic backward-scheduling urgency & pace score (minute-based)."""
     due_dt = parse_iso_jst(task.get("due_at"))
     if due_dt is not None:
         due_date = due_dt.date()
@@ -110,12 +90,12 @@ def _score_task_for_day(
         urgency = 2.0
 
     denom = remaining_days if remaining_days is not None else horizon_days
-    required_pace = remaining_pomos / max(1, denom)
+    required_pace_hours = (remaining_minutes / 60.0) / max(1, denom)
     p_weight = PRIORITY_WEIGHT.get(task.get("priority", "中"), 2.0)
     study_bonus = 2.0 if task.get("item_type") == "勉強テーマ" else 0.0
     carry_bonus = carryover_count * 4.5
 
-    score = urgency + (required_pace * 18.0) + (p_weight * 6.0) + study_bonus + carry_bonus
+    score = urgency + (required_pace_hours * 36.0) + (p_weight * 6.0) + study_bonus + carry_bonus
     return round(score, 2), remaining_days
 
 
@@ -126,12 +106,14 @@ def generate_study_plan(
     create_backup: bool = True,
 ) -> dict[str, Any]:
     """
-    Backward-schedule all active tasks across the planning horizon.
-    Returns persisted plans, availability summary, and overload warnings.
+    Backward-schedule all active tasks across the planning horizon in minutes
+    (15-minute increments). Returns persisted plans, availability summary, and overload warnings.
     """
     rules = load_schedule_rules()
     horizon = horizon_days or int(rules.get("planning_horizon_days", 14))
-    max_per_task_day = int(rules.get("max_pomodoros_per_task_per_day", 4))
+    unit = int(rules.get("allocation_unit_minutes", 15))
+    min_chunk = int(rules.get("min_task_chunk_minutes", 15))
+    max_per_task_day = int(rules.get("max_task_minutes_per_day", 120))
 
     if create_backup:
         db.backup(reason="plan_generate")
@@ -140,10 +122,10 @@ def generate_study_plan(
     active_tasks = [
         t
         for t in db.list_tasks(statuses=["未着手", "進行中"])
-        if t["remaining_pomodoros"] > 0
+        if int(t["remaining_minutes"]) > 0
     ]
 
-    remaining_map = {t["id"]: t["remaining_pomodoros"] for t in active_tasks}
+    remaining_map = {t["id"]: int(t["remaining_minutes"]) for t in active_tasks}
     carryover_map = {t["id"]: db.get_task_carryover_count(t["id"]) for t in active_tasks}
     task_by_id = {t["id"]: t for t in active_tasks}
 
@@ -152,11 +134,10 @@ def generate_study_plan(
 
     for offset in range(horizon):
         day = start_date + timedelta(days=offset)
-        day_cap = avails[day]["available_pomodoros"]
+        day_cap = int(avails[day]["available_minutes"])
         if day_cap <= 0:
             continue
 
-        # Score eligible tasks with remaining pomodoros
         scored: list[tuple[float, int | None, dict[str, Any]]] = []
         for t in active_tasks:
             rem = remaining_map[t["id"]]
@@ -174,19 +155,26 @@ def generate_study_plan(
         day_rem_days: dict[str, int | None] = {}
         left_cap = day_cap
 
-        # Pass 1: allocate required daily pace chunk (at least 1 pomodoro, up to max_per_task_day)
+        # Pass 1: allocate required daily pace chunk (rounded to 15-min increments, up to max_per_task_day)
         for score, rem_days, t in scored:
-            if left_cap <= 0:
+            if left_cap < min_chunk:
                 break
             tid = t["id"]
             rem = remaining_map[tid]
             if rem <= 0:
                 continue
             if rem_days is not None:
-                ideal = max(1, (rem + rem_days - 1) // rem_days)
+                raw_ideal = int(math.ceil(rem / float(max(1, rem_days))))
+                ideal = max(min_chunk, _round_up_unit(raw_ideal, unit))
             else:
-                ideal = 1
-            alloc = min(rem, left_cap, max_per_task_day, ideal)
+                ideal = max(min_chunk, 30)
+            cap_limit = min(left_cap, max_per_task_day)
+            if rem <= cap_limit:
+                alloc = min(rem, cap_limit)
+            else:
+                alloc = min(cap_limit, ideal)
+                if alloc > unit:
+                    alloc = (alloc // unit) * unit
             if alloc > 0:
                 day_allocs[tid] = alloc
                 day_rem_days[tid] = rem_days
@@ -194,22 +182,25 @@ def generate_study_plan(
                 left_cap -= alloc
 
         # Pass 2: if spare capacity remains, front-load highest-priority tasks cleanly
-        if left_cap > 0:
+        if left_cap >= min_chunk:
             for score, rem_days, t in scored:
-                if left_cap <= 0:
+                if left_cap < min_chunk:
                     break
                 tid = t["id"]
                 rem = remaining_map[tid]
                 already = day_allocs.get(tid, 0)
                 room = max(0, max_per_task_day - already)
-                if rem > 0 and room > 0:
+                if rem > 0 and room >= min_chunk:
                     extra = min(rem, left_cap, room)
-                    day_allocs[tid] = already + extra
-                    day_rem_days[tid] = rem_days
-                    remaining_map[tid] -= extra
-                    left_cap -= extra
+                    if extra < rem and extra >= unit:
+                        extra = (extra // unit) * unit
+                    if extra > 0:
+                        day_allocs[tid] = already + extra
+                        day_rem_days[tid] = rem_days
+                        remaining_map[tid] -= extra
+                        left_cap -= extra
 
-        # Pick "まず最初の25分で手をつける1個" (highest urgency/score among allocated tasks)
+        # Pick "まず最初に手をつける1個" (highest urgency/score among allocated tasks)
         first_step_tid: str | None = None
         for _, _, t in scored:
             if t["id"] in day_allocs:
@@ -221,9 +212,9 @@ def generate_study_plan(
         day_overlays = build_today_roadmap_overlays(db, day)
         overlay_by_task = {ov["task_id"]: ov for ov in day_overlays if ov.get("task_id")}
 
-        for tid, alloc in day_allocs.items():
+        for tid, alloc_min in day_allocs.items():
             t = task_by_id[tid]
-            guide = build_daily_study_guide(t, alloc, day_rem_days.get(tid))
+            guide = build_daily_study_guide(t, alloc_min, day_rem_days.get(tid))
             matched_ov = overlay_by_task.get(tid)
             if not matched_ov:
                 for ov in day_overlays:
@@ -237,8 +228,8 @@ def generate_study_plan(
                     "mission_key": f"{day.isoformat()}::{tid}",
                     "plan_date": day.isoformat(),
                     "task_id": tid,
-                    "allocated_pomodoros": alloc,
-                    "allocated_minutes": alloc * 25,
+                    "allocated_minutes": alloc_min,
+                    "allocated_pomodoros": max(1, (alloc_min + 24) // 25),
                     "is_first_step": tid == first_step_tid,
                     "study_guide": guide,
                     "carryover_count": carryover_map[tid],
@@ -253,23 +244,22 @@ def generate_study_plan(
             continue
         due_date = due_dt.date()
         alloc_by_due = sum(
-            p["allocated_pomodoros"]
+            p["allocated_minutes"]
             for p in generated_plans
             if p["task_id"] == t["id"] and date.fromisoformat(p["plan_date"]) <= due_date
         )
-        shortage = t["remaining_pomodoros"] - alloc_by_due
-        if shortage > 0:
+        shortage_min = int(t["remaining_minutes"]) - alloc_by_due
+        if shortage_min > 0:
             overload_warnings.append(
                 {
                     "task_id": t["id"],
                     "title": t["title"],
                     "due_at": t["due_at"],
-                    "shortage_pomodoros": shortage,
-                    "shortage_minutes": shortage * 25,
+                    "shortage_minutes": shortage_min,
                     "message": (
-                        f"「{t['title']}」は締切({due_date.isoformat()})までに空き枠が"
-                        f"{shortage}ポモ({shortage * 25}分)不足する見込みです。"
-                        f"作業範囲の優先順位付けか上限枠の見直しを検討してください。"
+                        f"「{t['title']}」は締切({due_date.isoformat()})までに空き時間が"
+                        f"約{format_minutes_ja(shortage_min)}不足する見込みです。"
+                        f"作業範囲の優先順位付けか余力モードの見直しを検討してください。"
                     ),
                 }
             )
@@ -306,7 +296,7 @@ def collect_deadline_reminders(
 
     items: list[dict[str, Any]] = []
     for t in all_active:
-        if t["remaining_pomodoros"] <= 0:
+        if int(t["remaining_minutes"]) <= 0:
             continue
         due_dt = parse_iso_jst(t.get("due_at"))
         if not due_dt:
@@ -348,12 +338,11 @@ def collect_deadline_reminders(
                     "days_left": days_left,
                     "risk_label": risk,
                     "severity": severity,
-                    "remaining_pomodoros": t["remaining_pomodoros"],
-                    "remaining_minutes": t["remaining_minutes"],
+                    "remaining_minutes": int(t["remaining_minutes"]),
                 }
             )
 
-    items.sort(key=lambda x: (x["days_left"], -x["remaining_pomodoros"], x["title"]))
+    items.sort(key=lambda x: (x["days_left"], -x["remaining_minutes"], x["title"]))
     return items
 
 
@@ -381,7 +370,7 @@ def build_evening_check(
     target_date: date,
     check_hour: int = 18,
 ) -> dict[str, Any]:
-    """Build 18:00 progress summary, risky/advance-reminder deadlines, and defer proposal."""
+    """Build 18:00 progress summary, risky/advance-reminder deadlines, and defer proposal (in minutes)."""
     rules = load_schedule_rules()
     cutoff_hour = int(rules.get("evening_cutoff_hour", 22))
     events = db.list_calendar_events(target_date, target_date)
@@ -396,31 +385,28 @@ def build_evening_check(
         window_end_override=evening_end,
         override=db.get_capacity_override(target_date),
     )
-    evening_cap_pomos = evening_avail["available_pomodoros"]
+    evening_cap_min = int(evening_avail["available_minutes"])
 
     today_plans = db.list_daily_plans(target_date, target_date)
-    total_alloc = sum(p["allocated_pomodoros"] for p in today_plans)
-    total_done = sum(p["completed_pomodoros"] for p in today_plans)
-    remaining_plans = [p for p in today_plans if p["remaining_pomodoros"] > 0 and p["status"] != "完了"]
-    total_rem_pomos = sum(p["remaining_pomodoros"] for p in remaining_plans)
+    total_alloc_min = sum(int(p["allocated_minutes"]) for p in today_plans)
+    total_done_min = sum(int(p["completed_minutes"]) for p in today_plans)
+    remaining_plans = [p for p in today_plans if int(p["remaining_minutes"]) > 0 and p["status"] != "完了"]
+    total_rem_min = sum(int(p["remaining_minutes"]) for p in remaining_plans)
 
-    # Risky & advance-reminder tasks (4 days out + scheduled reminder dates)
     urgent_tasks = collect_deadline_reminders(db, target_date)
 
-    # Reschedule proposal if remaining work > evening capacity
     keep_tonight: list[dict[str, Any]] = []
     defer_to_tomorrow: list[dict[str, Any]] = []
 
-    if total_rem_pomos > evening_cap_pomos:
-        # Sort remaining missions by deadline urgency & priority
+    if total_rem_min > evening_cap_min:
         def _urgency_key(p: dict[str, Any]) -> tuple[int, float]:
             due_dt = parse_iso_jst(p.get("due_at"))
             d_left = (due_dt.date() - target_date).days if due_dt else 999
             return (d_left, -PRIORITY_WEIGHT.get(p.get("priority", "中"), 2.0))
 
-        cap_left = evening_cap_pomos
+        cap_left = evening_cap_min
         for p in sorted(remaining_plans, key=_urgency_key):
-            rem = p["remaining_pomodoros"]
+            rem = int(p["remaining_minutes"])
             take = min(rem, cap_left)
             defer = rem - take
             if take > 0:
@@ -428,8 +414,7 @@ def build_evening_check(
                     {
                         "task_id": p["task_id"],
                         "title": p["task_title"],
-                        "pomodoros": take,
-                        "minutes": take * 25,
+                        "minutes": take,
                     }
                 )
                 cap_left -= take
@@ -438,9 +423,8 @@ def build_evening_check(
                     {
                         "task_id": p["task_id"],
                         "title": p["task_title"],
-                        "pomodoros": defer,
-                        "minutes": defer * 25,
-                        "reason": "今夜の空き枠上限を超えるため翌日へ無理なく再配分",
+                        "minutes": defer,
+                        "reason": "今夜の空き時間上限を超えるため翌日へ無理なく再配分",
                     }
                 )
     else:
@@ -449,8 +433,7 @@ def build_evening_check(
                 {
                     "task_id": p["task_id"],
                     "title": p["task_title"],
-                    "pomodoros": p["remaining_pomodoros"],
-                    "minutes": p["remaining_minutes"],
+                    "minutes": int(p["remaining_minutes"]),
                 }
             )
 
@@ -463,13 +446,11 @@ def build_evening_check(
         "urgent_tasks": urgent_tasks,
         "triage_tasks": triage_tasks,
         "progress": {
-            "allocated_pomodoros": total_alloc,
-            "completed_pomodoros": total_done,
+            "allocated_minutes": total_alloc_min,
+            "completed_minutes": total_done_min,
             "remaining_tasks_count": len(remaining_plans),
-            "remaining_pomodoros": total_rem_pomos,
-            "remaining_minutes": total_rem_pomos * 25,
-            "evening_capacity_pomodoros": evening_cap_pomos,
-            "evening_capacity_minutes": evening_cap_pomos * 25,
+            "remaining_minutes": total_rem_min,
+            "evening_capacity_minutes": evening_cap_min,
         },
         "needs_adjustment": len(defer_to_tomorrow) > 0,
         "keep_tonight": keep_tonight,
@@ -479,7 +460,7 @@ def build_evening_check(
 
 def run_night_rollover(db: PlannerDB, target_date: date) -> dict[str, Any]:
     """
-    23:00 wrap-up:
+    23:00 wrap-up (minute-based):
     1) Backup DB
     2) Summarize today's achievements & record daily achievement log / streak (+ Sunday weekly summary)
     3) Mark unfinished plans as 一部残し / 翌日繰越 and auto-replan from tomorrow
@@ -496,37 +477,35 @@ def run_night_rollover(db: PlannerDB, target_date: date) -> dict[str, Any]:
     carried_over: list[dict[str, Any]] = []
 
     for p in today_plans:
-        done = p["completed_pomodoros"]
-        alloc = p["allocated_pomodoros"]
-        rem = max(0, alloc - done)
+        done_min = int(p["completed_minutes"])
+        alloc_min = int(p["allocated_minutes"])
+        rem_min = max(0, alloc_min - done_min)
 
-        if done > 0:
+        if done_min > 0:
             achievements.append(
                 {
                     "task_id": p["task_id"],
                     "title": p["task_title"],
-                    "completed_pomodoros": done,
-                    "completed_minutes": done * 25,
-                    "fully_completed": rem == 0,
+                    "completed_minutes": done_min,
+                    "fully_completed": rem_min == 0,
                 }
             )
 
-        if rem > 0 and p["status"] != "完了":
-            new_status = "一部残し" if done > 0 else "翌日繰越"
+        if rem_min > 0 and p["status"] != "完了":
+            new_status = "一部残し" if done_min > 0 else "翌日繰越"
             db.update_daily_plan_progress(
                 plan_date=target_date,
                 task_id=p["task_id"],
-                completed_pomodoros=done,
+                completed_minutes=done_min,
                 status=new_status,
                 increment_carryover=True,
-                adjustment_reason=f"{target_date.isoformat()} 未消化 {rem}ポモを翌日以降へ自動再配分",
+                adjustment_reason=f"{target_date.isoformat()} 未消化 {format_minutes_ja(rem_min)}を翌日以降へ自動再配分",
             )
             carried_over.append(
                 {
                     "task_id": p["task_id"],
                     "title": p["task_title"],
-                    "remaining_pomodoros": rem,
-                    "remaining_minutes": rem * 25,
+                    "remaining_minutes": rem_min,
                     "status": new_status,
                 }
             )
@@ -544,7 +523,6 @@ def run_night_rollover(db: PlannerDB, target_date: date) -> dict[str, Any]:
         "target_date": target_date.isoformat(),
         "tomorrow_date": tomorrow.isoformat(),
         "achievements": achievements,
-        "total_completed_pomodoros": sum(a["completed_pomodoros"] for a in achievements),
         "total_completed_minutes": sum(a["completed_minutes"] for a in achievements),
         "carried_over": carried_over,
         "streak": streak_info,

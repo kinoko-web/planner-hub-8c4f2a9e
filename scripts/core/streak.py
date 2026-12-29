@@ -1,9 +1,9 @@
 """
-Deterministic streak (連続記録) & weekly achievement summary engine.
+Deterministic streak (連続記録) & weekly achievement summary engine (minute-based).
 
 Rules:
-- A day counts as `touched_goal = True` if at least 1 pomodoro was completed
-  OR a low-energy minimum menu / roadmap study session was completed on that date.
+- A day counts as `touched_goal = True` if >= `streak_min_minutes` (default 15 min)
+  was completed OR a low-energy minimum menu / roadmap study session was completed on that date.
 - Daily 23:00 notification appends a 1-line streak badge (e.g. `🔥 連続4日目`).
 - Sunday 23:00 notification (`weekday() == 6`) automatically appends a weekly
   achievement summary (Monday–Sunday) without adding any extra scheduled job.
@@ -14,28 +14,30 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any
 
-from .db import PlannerDB
+from .config import load_schedule_rules
+from .db import PlannerDB, format_minutes_ja
 
 
 def record_daily_achievement(db: PlannerDB, target_date: date) -> dict[str, Any]:
-    """Aggregate today's completed plans & roadmap progress into daily_achievement_logs."""
+    """Aggregate today's completed plans & roadmap progress into daily_achievement_logs (in minutes)."""
+    rules = load_schedule_rules()
+    min_touch_minutes = int(rules.get("streak_min_minutes", 15))
     plans = db.list_daily_plans(target_date, target_date)
     roadmap_days = db.list_roadmap_days(plan_date=target_date)
 
-    total_pomos = 0
+    total_minutes = 0
     completed_tasks = 0
     cat_minutes: dict[str, int] = {}
     best_item = ("", 0)
 
     for p in plans:
-        done = int(p.get("completed_pomodoros", 0))
-        if done > 0:
-            mins = done * 25
-            total_pomos += done
+        done_min = int(p.get("completed_minutes") or (int(p.get("completed_pomodoros", 0)) * 25))
+        if done_min > 0:
+            total_minutes += done_min
             cat = p.get("category") or "その他"
-            cat_minutes[cat] = cat_minutes.get(cat, 0) + mins
-            if mins > best_item[1]:
-                best_item = (p["task_title"], mins)
+            cat_minutes[cat] = cat_minutes.get(cat, 0) + done_min
+            if done_min > best_item[1]:
+                best_item = (p["task_title"], done_min)
         if p.get("status") == "完了":
             completed_tasks += 1
 
@@ -54,16 +56,15 @@ def record_daily_achievement(db: PlannerDB, target_date: date) -> dict[str, Any]
             low_energy_done = True
             roadmap_touched = True
 
-    total_minutes = total_pomos * 25
     if total_minutes == 0 and (low_energy_done or roadmap_touched):
         total_minutes = 25
 
-    touched_goal = (total_pomos >= 1) or low_energy_done or roadmap_touched
+    touched_goal = (total_minutes >= min_touch_minutes) or low_energy_done or roadmap_touched
 
     return db.upsert_achievement_log(
         {
             "log_date": target_date.isoformat(),
-            "completed_pomodoros": total_pomos,
+            "completed_pomodoros": total_minutes // 25,
             "completed_minutes": total_minutes,
             "completed_tasks_count": completed_tasks,
             "low_energy_completed": low_energy_done,
@@ -75,26 +76,33 @@ def record_daily_achievement(db: PlannerDB, target_date: date) -> dict[str, Any]
 
 
 def compute_streak(db: PlannerDB, as_of_date: date) -> dict[str, Any]:
-    """Compute current consecutive days touching study/task goals and all-time best streak."""
+    """Compute current consecutive days touching study/task goals (>=15 min) and all-time best streak."""
+    rules = load_schedule_rules()
+    min_touch_minutes = int(rules.get("streak_min_minutes", 15))
+
     logs = db.list_achievement_logs(end_date=as_of_date)
     touched_dates = {date.fromisoformat(l["log_date"]) for l in logs if l["touched_goal"]}
 
     # Also backfill from daily_plans if historical plans exist without explicit log rows
     all_past_plans = db.list_daily_plans(as_of_date - timedelta(days=90), as_of_date)
+    mins_by_day: dict[date, int] = {}
     for p in all_past_plans:
-        if int(p.get("completed_pomodoros", 0)) >= 1:
-            touched_dates.add(date.fromisoformat(p["plan_date"]))
+        done_min = int(p.get("completed_minutes") or (int(p.get("completed_pomodoros", 0)) * 25))
+        if done_min > 0:
+            d = date.fromisoformat(p["plan_date"])
+            mins_by_day[d] = mins_by_day.get(d, 0) + done_min
+    for d, total_m in mins_by_day.items():
+        if total_m >= min_touch_minutes:
+            touched_dates.add(d)
 
     touched_today = as_of_date in touched_dates
 
-    # Count current streak backwards from as_of_date
     current_streak = 0
     cursor = as_of_date
     while cursor in touched_dates:
         current_streak += 1
         cursor -= timedelta(days=1)
 
-    # Best streak across recorded history
     best_streak = 0
     run = 0
     prev_d: date | None = None
@@ -110,7 +118,7 @@ def compute_streak(db: PlannerDB, as_of_date: date) -> dict[str, Any]:
         suffix = f"（過去最高 {best_streak}日）" if best_streak > current_streak else "（自己ベスト更新中！）"
         one_line = f"🔥 連続{current_streak}日目{suffix}"
     else:
-        one_line = "🌱 連続0日目（明日また1ポモからスタートしよう！）"
+        one_line = f"🌱 連続0日目（明日また{min_touch_minutes}分からスタートしよう！）"
 
     return {
         "as_of_date": as_of_date.isoformat(),
@@ -127,9 +135,7 @@ def build_weekly_summary(db: PlannerDB, sunday_date: date) -> dict[str, Any]:
     logs = db.list_achievement_logs(start_date=week_start, end_date=sunday_date)
     plans = db.list_daily_plans(week_start, sunday_date)
 
-    # Combine daily_achievement_logs and daily_plans cleanly
     total_minutes = 0
-    total_pomodoros = 0
     completed_tasks = 0
     active_days = 0
     cat_minutes: dict[str, int] = {}
@@ -138,7 +144,6 @@ def build_weekly_summary(db: PlannerDB, sunday_date: date) -> dict[str, Any]:
     if logs:
         for l in logs:
             total_minutes += int(l["completed_minutes"])
-            total_pomodoros += int(l["completed_pomodoros"])
             completed_tasks += int(l["completed_tasks_count"])
             if l["touched_goal"]:
                 active_days += 1
@@ -146,25 +151,20 @@ def build_weekly_summary(db: PlannerDB, sunday_date: date) -> dict[str, Any]:
                 cat_minutes[cat] = cat_minutes.get(cat, 0) + int(mins)
             if l.get("top_highlight"):
                 hl = l["top_highlight"]
-                task_effort[hl] = task_effort.get(hl, 0) + max(25, int(l["completed_minutes"]))
+                task_effort[hl] = task_effort.get(hl, 0) + max(15, int(l["completed_minutes"]))
 
-    # Supplement task_effort from actual daily_plans for accurate "biggest effort" highlight
     for p in plans:
-        done = int(p.get("completed_pomodoros", 0))
-        if done > 0:
+        done_min = int(p.get("completed_minutes") or (int(p.get("completed_pomodoros", 0)) * 25))
+        if done_min > 0:
             title = p["task_title"]
-            task_effort[title] = task_effort.get(title, 0) + done * 25
+            task_effort[title] = task_effort.get(title, 0) + done_min
             if not logs:
-                total_pomodoros += done
-                total_minutes += done * 25
+                total_minutes += done_min
                 cat = p.get("category") or "その他"
-                cat_minutes[cat] = cat_minutes.get(cat, 0) + done * 25
+                cat_minutes[cat] = cat_minutes.get(cat, 0) + done_min
 
     top_effort = max(task_effort.items(), key=lambda kv: kv[1])[0] if task_effort else "今週の積み上げ準備"
-    hours = total_minutes // 60
-    rem_mins = total_minutes % 60
-    time_label = f"{hours}時間{rem_mins}分" if hours > 0 else f"{rem_mins}分"
-
+    time_label = format_minutes_ja(total_minutes)
     sorted_cats = sorted(cat_minutes.items(), key=lambda kv: -kv[1])
 
     if active_days >= 6:
@@ -172,16 +172,15 @@ def build_weekly_summary(db: PlannerDB, sunday_date: date) -> dict[str, Any]:
     elif active_days >= 4:
         encouragement = "忙しい中でもしっかり前進できた1週間でした！今夜はゆっくり休んでリフレッシュしてね。"
     elif active_days >= 1:
-        encouragement = "ゼロにせず手を動かした日がちゃんとあるのが偉い！来週は最初の25分から気軽にいこう。"
+        encouragement = "ゼロにせず手を動かした日がちゃんとあるのが偉い！来週は最初の15〜30分から気軽にいこう。"
     else:
-        encouragement = "今週は充電期間だったね。月曜の朝、まずは1ポモだけ軽く触るところから再スタートしよう！"
+        encouragement = "今週は充電期間だったね。月曜の朝、まずは15分だけ軽く触るところから再スタートしよう！"
 
     return {
         "week_start": week_start.isoformat(),
         "week_end": sunday_date.isoformat(),
         "active_days": active_days,
         "completed_tasks_count": completed_tasks,
-        "total_pomodoros": total_pomodoros,
         "total_minutes": total_minutes,
         "total_time_label": time_label,
         "category_breakdown": [{"category": c, "minutes": m} for c, m in sorted_cats],

@@ -274,11 +274,11 @@ def _compute_schedule_rows(
     speed_mults = rules.get("round_speed_multiplier", {})
     unresolved_wp = [w["item_label"] for w in weak_points if not w.get("resolved")]
 
-    # Day -> weight from iPhone calendar availability cache
+    # Day -> weight from iPhone calendar / Discord availability cache (minutes)
     weights_by_date: dict[date, int] = {}
     for d in all_days:
         avail = db.get_daily_availability(d)
-        weights_by_date[d] = max(2, int(avail["available_pomodoros"])) if avail else 6
+        weights_by_date[d] = max(30, int(avail["available_minutes"])) if avail else 150
 
     day_map: dict[date, dict[str, Any]] = {}
     round_plan: list[dict[str, Any]] = []

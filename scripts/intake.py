@@ -54,20 +54,20 @@ def intake_memo(
     if source_ref:
         payload["source_ref"] = source_ref
 
-    from scripts.core.estimation_calibrator import calibrate_pomodoros
+    from scripts.core.estimation_calibrator import calibrate_minutes
 
-    raw_pomos = int(payload["estimated_pomodoros"])
-    cal = calibrate_pomodoros(db, raw_pomos, payload["category"], payload["item_type"])
+    raw_mins = int(payload["estimated_minutes"])
+    cal = calibrate_minutes(db, raw_mins, payload["category"], payload["item_type"])
     if cal["applied"]:
-        payload["estimated_pomodoros"] = cal["calibrated_pomodoros"]
-        payload["estimated_minutes"] = cal["calibrated_pomodoros"] * 25
+        payload["estimated_minutes"] = cal["calibrated_minutes"]
+        payload["estimated_pomodoros"] = max(1, (cal["calibrated_minutes"] + 24) // 25)
         payload["calibration_note"] = cal["note"]
         payload["calibration_factor"] = cal["factor"]
-        payload["raw_estimated_pomodoros"] = raw_pomos
+        payload["raw_estimated_minutes"] = raw_mins
     else:
         payload["calibration_note"] = ""
         payload["calibration_factor"] = 1.0
-        payload["raw_estimated_pomodoros"] = raw_pomos
+        payload["raw_estimated_minutes"] = raw_mins
 
     if payload["due_ambiguous"] and not allow_no_due:
         intake_id = db.record_intake(
@@ -109,8 +109,8 @@ def intake_memo(
     task, _ = db.upsert_task(payload)
     db.save_task_estimation_meta(
         task_id=task["id"],
-        raw_estimated_pomodoros=raw_pomos,
-        calibrated_estimated_pomodoros=task["estimated_pomodoros"],
+        raw_estimated_minutes=raw_mins,
+        calibrated_estimated_minutes=task["estimated_minutes"],
         calibration_factor=cal["factor"],
         calibration_basis=cal["basis"],
     )

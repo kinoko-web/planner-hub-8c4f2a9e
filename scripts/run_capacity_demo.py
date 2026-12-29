@@ -98,26 +98,26 @@ def run_capacity_demo() -> None:
     avails = refresh_availability_horizon(db, base_day, horizon_days=5)
 
     print("=" * 72)
-    print("STEP 1: 終日予定スマート判定＆4段階余力モード（55%換算）検証")
+    print("STEP 1: 終日予定スマート判定＆5段階余力モード（分単位）検証")
     print("=" * 72)
     for offset in range(4):
         d = base_day + timedelta(days=offset)
         av = avails[d]
         print(
-            f"- {d.isoformat()}: [{av['capacity_mode']}] 上限 {av['available_pomodoros']}ポモ"
-            f"（{av['available_minutes']}分）｜理由: {av['capacity_reason']}"
+            f"- {d.isoformat()}: [{av['capacity_mode']}] 目安 {av['available_minutes']}分"
+            f"｜理由: {av['capacity_reason']}"
             + (f"｜要確認終日: {av['ambiguous_all_day_events']}" if av["ambiguous_all_day_events"] else "")
         )
 
-    assert avails[date(2026, 12, 29)]["capacity_level"] == 1  # ライブ本番 -> ほぼ無理日
-    assert avails[date(2026, 12, 30)]["capacity_level"] == 3  # 友達とご飯 -> 4->3 ふつう日
-    assert avails[date(2026, 12, 31)]["capacity_level"] == 4  # シフト提出締切 -> 減算なし がっつり日
+    assert avails[date(2026, 12, 29)]["capacity_level"] == 1  # ライブ本番 -> ほぼ無理日 (30分)
+    assert avails[date(2026, 12, 30)]["capacity_level"] == 3  # 友達とご飯 -> 4->3 普通日 (150分)
+    assert avails[date(2026, 12, 31)]["capacity_level"] == 4  # シフト提出締切 -> 減算なし がっつり日（平日）(210分)
     assert avails[date(2027, 1, 1)]["ambiguous_all_day_events"] == ["渋谷"]
 
     # Register sample tasks + an exam roadmap
     now_am = datetime(2027, 1, 1, 7, 35, tzinfo=JST)
-    t1 = intake_memo(db, "1/5 23:59 音響信号処理 期末対策 6ポモ", source="Discord", now=now_am)["task"]
-    intake_memo(db, "1/3 23:59 IDレポート下書き 4ポモ", source="Discord", now=now_am)
+    t1 = intake_memo(db, "1/5 23:59 音響信号処理 期末対策 150分", source="Discord", now=now_am)["task"]
+    intake_memo(db, "1/3 23:59 IDレポート下書き 90分", source="Discord", now=now_am)
     create_or_update_roadmap(
         db,
         term_name="2026後期",
@@ -131,42 +131,44 @@ def run_capacity_demo() -> None:
     )
 
     print("\n" + "=" * 72)
-    print("STEP 2: 07:30 朝通知プレビュー（曖昧終日予定「渋谷」確認＋1文字案内付き）")
+    print("STEP 2: 07:30 朝通知プレビュー（曖昧終日予定「渋谷」確認＋返信案内付き）")
     print("=" * 72)
     morning = prepare_and_send_notification(db, slot="morning", target_date=date(2027, 1, 1), channel="both", dry_run=True)
     print(morning["messages"]["discord"])
     assert "終日予定 「渋谷」" in morning["messages"]["discord"]
-    assert "今日の余力" in morning["messages"]["discord"]
+    assert "今日の予定や余力" in morning["messages"]["discord"]
+    assert "ポモ" not in morning["messages"]["discord"]
 
     print("\n" + "=" * 72)
     print("STEP 3: Discord からの1文字上書き＆即時再計算テスト")
     print("=" * 72)
-    # 07:40 AM -> bare `1` overrides TODAY (01/01) to ほぼ無理日 (1 pomo) & shrinks roadmap to <=25 min!
+    # 07:40 AM -> bare `1` overrides TODAY (01/01) to ほぼ無理日 (30分) & shrinks roadmap to <=25 min!
     ov1 = detect_and_handle_capacity_override(db, "1", now=datetime(2027, 1, 1, 7, 40, tzinfo=JST))
     print("\n[07:40 返信: `1`]")
     print(ov1["reply"])
-    assert ov1["matched"] and ov1["target_date"] == "2027-01-01" and ov1["target_pomodoros"] == 1
-    assert sum(m["allocated_pomodoros"] for m in ov1["missions"]) <= 1
+    assert ov1["matched"] and ov1["target_date"] == "2027-01-01" and ov1["target_minutes"] == 30
+    assert sum(m["allocated_minutes"] for m in ov1["missions"]) <= 30
 
-    # 23:05 PM -> bare `2` overrides TOMORROW (01/02) to バタバタ日 (2 pomos)!
+    # 23:05 PM -> bare `2` overrides TOMORROW (01/02) to バタバタ日 (90分)!
     ov2 = detect_and_handle_capacity_override(db, "2", now=datetime(2027, 1, 1, 23, 5, tzinfo=JST))
     print("\n[23:05 返信: `2`（23:00通知直後なので自動で翌日 01/02 を上書き）]")
     print(ov2["reply"])
-    assert ov2["matched"] and ov2["target_date"] == "2027-01-02" and ov2["target_pomodoros"] == 2
+    assert ov2["matched"] and ov2["target_date"] == "2027-01-02" and ov2["target_minutes"] == 90
 
     # Natural phrase `今日ムリ` -> level 1 today
     ov3 = detect_and_handle_capacity_override(db, "今日ムリ", now=datetime(2027, 1, 1, 14, 0, tzinfo=JST))
     assert ov3["matched"] and ov3["level"] == 1 and ov3["target_date"] == "2027-01-01"
 
     print("\n" + "=" * 72)
-    print("STEP 4: 23:00 夜通知プレビュー（明日の余力モード反映＋1文字案内＋ストリーク）")
+    print("STEP 4: 23:00 夜通知プレビュー（明日の余力モード反映＋予定申告案内＋ストリーク）")
     print("=" * 72)
     night = prepare_and_send_notification(db, slot="night", target_date=date(2027, 1, 1), channel="both", dry_run=True)
     print(night["messages"]["discord"])
     assert "バタバタ日" in night["messages"]["discord"]
-    assert "明日の余力" in night["messages"]["discord"]
+    assert "明日の予定をひと言送る" in night["messages"]["discord"]
+    assert "ポモ" not in night["messages"]["discord"]
 
-    print("\n✅ 柔軟な4段階余力モード・終日予定スマート判定・Discord 1文字上書きのE2E検証完了！")
+    print("\n✅ 柔軟な5段階余力モード・終日予定スマート判定・Discord上書きのE2E検証完了！")
 
 
 if __name__ == "__main__":

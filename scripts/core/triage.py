@@ -83,10 +83,10 @@ def apply_triage_option(
 
     carry = max(3, db.get_task_carryover_count(task_id))
 
-    # Option ①: Split into an ultra-low-friction 2-min -> 25-min micro-task
+    # Option ①: Split into an ultra-low-friction 2-min -> 30-min micro-task
     if option in ("1", "①", "1_split", "split"):
         db.backup(reason="triage_split")
-        micro_title = f"【最初の25分】{task['title']}（まず2分だけ着手）"
+        micro_title = f"【最初の30分】{task['title']}（まず2分だけ着手）"
         micro_payload = {
             "dedupe_hash": compute_dedupe_hash(micro_title, task["category"], task.get("due_at")),
             "title": micro_title,
@@ -95,25 +95,24 @@ def apply_triage_option(
             "subcategory": task.get("subcategory"),
             "due_at": task.get("due_at"),
             "due_ambiguous": False,
-            "estimated_pomodoros": 1,
-            "completed_pomodoros": 0,
-            "volume_note": "最初の2分でファイル/教材を開き、1ポモ(25分)だけ進める",
+            "estimated_minutes": 30,
+            "completed_minutes": 0,
+            "volume_note": "最初の2分でファイル/教材を開き、30分だけ進める",
             "priority": "高",
             "status": "未着手",
-            "study_method": "【2分着手ルール】完璧を目指さず、最初の2分で作業画面を開いて1行目・1問目だけ触る。25分経ったら区切ってOK。",
+            "study_method": "【2分着手ルール】完璧を目指さず、最初の2分で作業画面を開いて1行目・1問目だけ触る。30分経ったら区切ってOK。",
             "reminders": build_default_reminders(task.get("due_at"), task["item_type"], base_now),
             "source": "Antigravity",
             "raw_input": f"triage_split:{task_id}",
         }
         micro_task, _ = db.upsert_task(micro_payload)
-        db.save_task_estimation_meta(micro_task["id"], 1, 1, 1.0, "triage_split")
+        db.save_task_estimation_meta(micro_task["id"], raw_estimated_minutes=30, calibrated_estimated_minutes=30, calibration_factor=1.0, calibration_basis="triage_split")
 
-        # Keep original task on hold until the micro-task breaks inertia (or shrink remaining by 1 pomo)
-        rem_after = max(1, int(task["estimated_pomodoros"]) - 1)
+        rem_after = max(15, int(task["estimated_minutes"]) - 30)
         db.upsert_task(
             {
                 "id": task_id,
-                "estimated_pomodoros": rem_after,
+                "estimated_minutes": rem_after,
                 "status": "保留",
                 "volume_note": (task.get("volume_note", "") + " / 小分割済み（まず最初の一歩から着手）").strip(" /"),
             }
@@ -133,7 +132,7 @@ def apply_triage_option(
             "micro_task": micro_task,
             "reply": (
                 f"✂️ **① さらに小さく割りました！**\n"
-                f"・新規ミニタスク: **{micro_task['title']}**（1ポモ＝25分 / `{micro_task['id']}`）\n"
+                f"・新規ミニタスク: **{micro_task['title']}**（30分 / `{micro_task['id']}`）\n"
                 f"・元のタスク「{task['title']}」は一時 `保留` に退避し、計画を再計算しました。"
             ),
         }

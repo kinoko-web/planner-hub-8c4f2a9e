@@ -160,52 +160,68 @@ def parse_due_expression(text: str, base_now: datetime) -> dict[str, Any]:
     }
 
 
+def _round_minutes(minutes: float) -> int:
+    return max(15, int(round(minutes / 15.0)) * 15)
+
+
 def _extract_effort_and_volume(text: str, item_type: str, cfg: dict[str, Any]) -> tuple[int, str, list[str]]:
-    """Extract estimated pomodoros (25-min units) and volume notes."""
+    """Extract estimated minutes (rounded to 15-min increments) and volume notes."""
     matched_tokens: list[str] = []
     volume_parts: list[str] = []
-    pomos: int | None = None
+    minutes: int | None = None
 
-    # Explicit pomodoro count: 4ポモ / 3コマ
-    m = re.search(r"(\d{1,2})\s*(?:ポモドーロ|ポモ|コマ)", text)
+    # Explicit hours (with optional 半 or minutes): 3時間 / 2.5h / 1時間半 / 1時間30分
+    m = re.search(
+        r"(\d+(?:\.\d+)?)\s*(?:時間|h|hr|hrs)(?:\s*(半|\d{1,2}\s*分))?(?:くらい|ぐらい|ほど)?",
+        text,
+        flags=re.IGNORECASE,
+    )
     if m:
-        pomos = max(1, int(m.group(1)))
+        mins_f = float(m.group(1)) * 60.0
+        tail = m.group(2) or ""
+        if tail == "半":
+            mins_f += 30.0
+        elif tail:
+            mins_f += float(re.sub(r"\D", "", tail))
+        minutes = _round_minutes(mins_f)
         matched_tokens.append(m.group(0))
 
-    # Explicit hours: 3時間 / 2.5h / 1.5時間
-    if pomos is None:
-        m = re.search(r"(\d+(?:\.\d+)?)\s*(?:時間|h|hr|hrs)(?:くらい|ぐらい|ほど)?", text, flags=re.IGNORECASE)
+    # Explicit minutes: 90分 / 45min / 30分くらい
+    if minutes is None:
+        m = re.search(r"(\d{1,3})\s*(?:分|min)(?:くらい|ぐらい|ほど)?", text, flags=re.IGNORECASE)
         if m:
-            hours = float(m.group(1))
-            pomos = max(1, math.ceil((hours * 60) / 25))
+            # Avoid matching timestamps like 23時59分
+            start_pos = m.start()
+            if start_pos == 0 or text[start_pos - 1] != "時":
+                minutes = _round_minutes(int(m.group(1)))
+                matched_tokens.append(m.group(0))
+
+    # Legacy fallback if someone still types Nポモ / Nコマ
+    if minutes is None:
+        m = re.search(r"(\d{1,2})\s*(?:ポモドーロ|ポモ|コマ)", text)
+        if m:
+            minutes = _round_minutes(int(m.group(1)) * 25)
             matched_tokens.append(m.group(0))
 
-    # Explicit minutes: 90分 / 50min
-    if pomos is None:
-        m = re.search(r"(\d{2,3})\s*(?:分|min)(?:くらい|ぐらい|ほど)?", text, flags=re.IGNORECASE)
-        if m:
-            mins = int(m.group(1))
-            pomos = max(1, math.ceil(mins / 25))
-            matched_tokens.append(m.group(0))
-
-    # Volume hints (words / questions / pages / chapters)
-    for pat, label_fn, pomo_est_fn in (
-        (r"(\d{3,5})\s*字(?:程度|くらい|以上)?", lambda m: f"{m.group(1)}字", lambda m: max(2, math.ceil(int(m.group(1)) / 500))),
-        (r"(\d{1,3})\s*問", lambda m: f"{m.group(1)}問", lambda m: max(1, math.ceil(int(m.group(1)) / 5))),
-        (r"(\d{1,3})\s*(?:ページ|頁|p\b)", lambda m: f"{m.group(1)}ページ", lambda m: max(1, math.ceil(int(m.group(1)) / 8))),
-        (r"第?(\d{1,2})\s*[〜~\-ー]\s*(\d{1,2})\s*章", lambda m: f"第{m.group(1)}〜{m.group(2)}章", lambda m: max(2, (int(m.group(2)) - int(m.group(1)) + 1) * 2)),
-        (r"スライド\s*(\d{1,2})\s*枚", lambda m: f"スライド{m.group(1)}枚", lambda m: max(2, math.ceil(int(m.group(1)) / 4))),
+    # Volume hints (words / questions / pages / chapters / slides)
+    for pat, label_fn, min_est_fn in (
+        (r"(\d{3,5})\s*字(?:程度|くらい|以上)?", lambda m: f"{m.group(1)}字", lambda m: _round_minutes(max(45, int(m.group(1)) * 0.06))),
+        (r"(\d{1,3})\s*問", lambda m: f"{m.group(1)}問", lambda m: _round_minutes(max(30, int(m.group(1)) * 6))),
+        (r"(\d{1,3})\s*(?:ページ|頁|p\b)", lambda m: f"{m.group(1)}ページ", lambda m: _round_minutes(max(30, int(m.group(1)) * 4))),
+        (r"第?(\d{1,2})\s*[〜~\-ー]\s*(\d{1,2})\s*章", lambda m: f"第{m.group(1)}〜{m.group(2)}章", lambda m: _round_minutes(max(45, (int(m.group(2)) - int(m.group(1)) + 1) * 45))),
+        (r"スライド\s*(\d{1,2})\s*枚", lambda m: f"スライド{m.group(1)}枚", lambda m: _round_minutes(max(45, int(m.group(1)) * 8))),
     ):
         m = re.search(pat, text, flags=re.IGNORECASE)
         if m:
             volume_parts.append(label_fn(m))
-            if pomos is None:
-                pomos = pomo_est_fn(m)
+            if minutes is None:
+                minutes = min_est_fn(m)
 
-    if pomos is None:
-        pomos = int(cfg.get("default_pomodoros_by_type", {}).get(item_type, 2))
+    if minutes is None:
+        default_map = cfg.get("default_minutes_by_type", {"タスク": 45, "勉強テーマ": 90})
+        minutes = int(default_map.get(item_type, 45))
 
-    return pomos, " / ".join(volume_parts), matched_tokens
+    return minutes, " / ".join(volume_parts), matched_tokens
 
 
 def _classify_category_and_type(text: str, cfg: dict[str, Any]) -> tuple[str, str | None, str]:
@@ -346,9 +362,11 @@ def parse_memo(
         subcategory = None
     item_type = overrides.get("item_type", item_type)
 
-    est_pomos, volume_note, effort_tokens = _extract_effort_and_volume(raw_text, item_type, cfg)
-    if overrides.get("estimated_pomodoros"):
-        est_pomos = max(1, int(overrides["estimated_pomodoros"]))
+    est_minutes, volume_note, effort_tokens = _extract_effort_and_volume(raw_text, item_type, cfg)
+    if overrides.get("estimated_minutes"):
+        est_minutes = max(15, int(overrides["estimated_minutes"]))
+    elif overrides.get("estimated_pomodoros"):
+        est_minutes = max(15, int(overrides["estimated_pomodoros"]) * 25)
     if overrides.get("volume_note") is not None:
         volume_note = str(overrides["volume_note"])
 
@@ -388,8 +406,8 @@ def parse_memo(
         "subcategory": subcategory,
         "due_at": due_at,
         "due_ambiguous": due_ambiguous,
-        "estimated_pomodoros": est_pomos,
-        "estimated_minutes": est_pomos * 25,
+        "estimated_minutes": est_minutes,
+        "estimated_pomodoros": max(1, (est_minutes + 24) // 25),
         "volume_note": volume_note,
         "priority": priority,
         "status": status,
@@ -404,7 +422,9 @@ def parse_memo(
 
 
 def format_intake_reply(result: dict[str, Any]) -> str:
-    """Format a user-friendly Discord / chat reply after intake."""
+    """Format a user-friendly Discord / chat reply after intake (pure minute-based)."""
+    from .db import format_minutes_detail
+
     status = result["status"]
     payload = result["payload"]
     if status == "pending_clarification":
@@ -413,7 +433,7 @@ def format_intake_reply(result: dict[str, Any]) -> str:
             f"{result['clarification_question']}\n"
             f"・推定分類: `{payload['category']}`"
             + (f" / `{payload['subcategory']}`" if payload.get("subcategory") else "")
-            + f"（{payload['item_type']}・約{payload['estimated_pomodoros']}ポモ＝{payload['estimated_minutes']}分）"
+            + f"（{payload['item_type']}・目安 {format_minutes_detail(payload['estimated_minutes'])}）"
         )
 
     task = result["task"]
@@ -436,7 +456,7 @@ def format_intake_reply(result: dict[str, Any]) -> str:
         f"・**タイトル**: {task['title']}（`{task['id']}`）\n"
         f"・**種別 / カテゴリ**: {task['item_type']} / `{task['category']}{sub}`\n"
         f"・**期限（JST）**: {due_disp}｜**優先度**: {task['priority']}｜**状態**: {task['status']}\n"
-        f"・**見積り**: {task['estimated_pomodoros']}ポモドーロ（{task['estimated_minutes']}分）{cal_suffix}"
+        f"・**見積り**: {format_minutes_detail(task['estimated_minutes'])}{cal_suffix}"
         + (f"｜必要量: {task['volume_note']}" if task.get("volume_note") else "")
         + f"\n・**リマインド予定**: {next_rem}\n"
         f"・**おすすめ勉強法**: {task['study_method']}"

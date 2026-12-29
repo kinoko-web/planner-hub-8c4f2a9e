@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CLI entrypoint for backward study planning, progress logging,
+CLI entrypoint for backward study planning (minute-based), progress logging,
 18:00 adjustment proposals, and 23:00 automatic rollover.
 """
 
@@ -27,7 +27,7 @@ from scripts.core.planner import (
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Backward study planner & progress adjuster.")
+    parser = argparse.ArgumentParser(description="Backward study planner & progress adjuster (minute-based).")
     parser.add_argument("--db", help="Optional SQLite DB path override")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -35,10 +35,11 @@ def main() -> None:
     p_gen.add_argument("--date", help="Start date YYYY-MM-DD (default: today JST)")
     p_gen.add_argument("--days", type=int, default=14, help="Planning horizon in days")
 
-    p_prog = sub.add_parser("log-progress", help="Record completed pomodoros for a task on a date")
+    p_prog = sub.add_parser("log-progress", help="Record completed minutes for a task on a date")
     p_prog.add_argument("--task-id", required=True, help="Local task ID")
     p_prog.add_argument("--date", help="Date YYYY-MM-DD (default: today JST)")
-    p_prog.add_argument("--done-pomodoros", type=int, required=True, help="Pomodoros completed today")
+    p_prog.add_argument("--done-minutes", type=int, help="Minutes completed today")
+    p_prog.add_argument("--done-pomodoros", type=int, help=argparse.SUPPRESS)
 
     p_eve = sub.add_parser("evening-check", help="Run 18:00 deadline/progress check and defer proposal")
     p_eve.add_argument("--date", help="Target date YYYY-MM-DD (default: today JST)")
@@ -56,15 +57,20 @@ def main() -> None:
         res = generate_study_plan(db, start_date=target, horizon_days=args.days)
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.command == "log-progress":
+        done_min = args.done_minutes
+        if done_min is None and args.done_pomodoros is not None:
+            done_min = args.done_pomodoros * 25
+        if done_min is None:
+            parser.error("--done-minutes is required")
         db.backup(reason="log_progress")
         plan_row = db.update_daily_plan_progress(
             plan_date=target,
             task_id=args.task_id,
-            completed_pomodoros=args.done_pomodoros,
+            completed_minutes=done_min,
         )
         task_row = db.update_task_progress(
             task_id=args.task_id,
-            add_completed_pomodoros=args.done_pomodoros,
+            add_completed_minutes=done_min,
         )
         db.export_dashboard_snapshot()
         print(json.dumps({"task": task_row, "daily_plan": plan_row}, ensure_ascii=False, indent=2))

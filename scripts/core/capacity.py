@@ -1,25 +1,33 @@
 """
-Flexible 4-tier daily capacity estimator, smart all-day event classifier,
-and Discord 1-character override engine.
+Flexible 5-tier daily capacity estimator (minute-based), smart all-day event classifier,
+and Discord natural-language schedule hint / direct override engine.
 
-4 Capacity Modes (editable via config/schedule_rules.json):
-  1: ほぼ無理日  (0-25 min  / max 1 pomo)
-  2: バタバタ日  (26-59 min / max 2 pomos)
-  3: ふつう日    (60-119 min / 3-4 pomos)
-  4: がっつり日  (120-180 min / 5-7 pomos)
+5 Capacity Modes (editable via config/schedule_rules.json):
+  1: ほぼ無理日         (30分)
+  2: バタバタ日         (90分)
+  3: 普通日             (150分 / 2時間30分)
+  4: がっつり日（平日） (210分 / 3時間30分)
+  5: がっつり日（休日） (240分 / 4時間)
 """
 
 from __future__ import annotations
 
-import re
 from datetime import date, datetime, timedelta
 from typing import Any
 
 from .config import JST, load_schedule_rules, now_jst, parse_iso_jst
-from .db import PlannerDB
+from .db import PlannerDB, format_minutes_detail, format_minutes_ja
+from .schedule_hint_parser import parse_capacity_or_schedule_input
 
 DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-FULLWIDTH_DIGITS = str.maketrans("１２３４", "1234")
+
+DEFAULT_MODES: dict[int, dict[str, Any]] = {
+    1: {"name": "ほぼ無理日", "short_label": "ほぼ無理", "target_minutes": 30},
+    2: {"name": "バタバタ日", "short_label": "バタバタ", "target_minutes": 90},
+    3: {"name": "普通日", "short_label": "普通", "target_minutes": 150},
+    4: {"name": "がっつり日（平日）", "short_label": "がっつり(平日)", "target_minutes": 210},
+    5: {"name": "がっつり日（休日）", "short_label": "がっつり(休日)", "target_minutes": 240},
+}
 
 
 def _parse_hhmm(target_date: date, hhmm: str) -> datetime:
@@ -52,7 +60,7 @@ def _clip_interval(
 def classify_all_day_event(summary: str, rules: dict[str, Any] | None = None) -> str:
     """
     Classify an iPhone Calendar all-day event title into:
-      - 'heavy'     (forces level 1: ほぼ無理日)
+      - 'heavy'     (forces level 1: ほぼ無理日 30分)
       - 'partial'   (lowers level by 1 step)
       - 'memo'      (deadline/reminder: does NOT reduce capacity)
       - 'ambiguous' (unknown load: keeps estimate & flags a gentle check in notification)
@@ -78,38 +86,45 @@ def classify_all_day_event(summary: str, rules: dict[str, Any] | None = None) ->
 def get_mode_spec(level: int, rules: dict[str, Any] | None = None) -> dict[str, Any]:
     rules = rules or load_schedule_rules()
     modes = rules.get("capacity_modes", {})
-    lvl = max(1, min(4, int(level)))
-    return modes.get(
-        str(lvl),
-        {
-            "name": {1: "ほぼ無理日", 2: "バタバタ日", 3: "ふつう日", 4: "がっつり日"}[lvl],
-            "short_label": {1: "最低限", 2: "軽め", 3: "ふつう", 4: "がっつり"}[lvl],
-            "min_pomodoros": {1: 1, 2: 2, 3: 3, 4: 5}[lvl],
-            "max_pomodoros": {1: 1, 2: 2, 3: 4, 4: 7}[lvl],
-            "default_pomodoros": {1: 1, 2: 2, 3: 4, 4: 6}[lvl],
-        },
-    )
+    lvl = max(1, min(5, int(level)))
+    return modes.get(str(lvl), DEFAULT_MODES[lvl])
 
 
-def _minutes_to_level_and_pomos(effective_minutes: int, rules: dict[str, Any]) -> tuple[int, int]:
-    """Map conservative effective_minutes to (capacity_level 1..4, pomodoros)."""
-    if effective_minutes <= 25:
-        return 1, int(get_mode_spec(1, rules).get("default_pomodoros", 1))
-    if effective_minutes < 60:
-        return 2, int(get_mode_spec(2, rules).get("default_pomodoros", 2))
-    if effective_minutes < 120:
-        spec3 = get_mode_spec(3, rules)
-        pomos = int(spec3.get("min_pomodoros", 3)) if effective_minutes < 90 else int(spec3.get("max_pomodoros", 4))
-        return 3, pomos
+def nearest_level_for_minutes(
+    minutes: int,
+    is_holiday: bool = False,
+    rules: dict[str, Any] | None = None,
+) -> int:
+    """Map an explicit minute budget to the closest 5-tier capacity level (midpoint breaks upward)."""
+    rules = rules or load_schedule_rules()
+    candidates = [1, 2, 3, 5 if is_holiday else 4]
+    return min(candidates, key=lambda lv: (abs(int(get_mode_spec(lv, rules)["target_minutes"]) - minutes), -lv))
 
-    spec4 = get_mode_spec(4, rules)
-    min_p = int(spec4.get("min_pomodoros", 5))
-    max_p = int(spec4.get("max_pomodoros", 7))
-    if effective_minutes < 150:
-        return 4, min_p
-    if effective_minutes < 175:
-        return 4, min(max_p, min_p + 1)
-    return 4, max_p
+
+def _step_down_level(level: int) -> int:
+    """Lower capacity mode by 1 step: 5->3, 4->3, 3->2, 2->1, 1->1."""
+    if level >= 4:
+        return 3
+    return max(1, level - 1)
+
+
+def _effective_minutes_to_level(
+    effective_minutes: int,
+    is_holiday: bool,
+    rules: dict[str, Any],
+) -> int:
+    """Map conservative effective_minutes to one of the 5 capacity modes."""
+    m1_max = int(get_mode_spec(1, rules).get("max_effective_minutes", 49))
+    m2_max = int(get_mode_spec(2, rules).get("max_effective_minutes", 124))
+    m3_max = int(get_mode_spec(3, rules).get("max_effective_minutes", 239))
+
+    if effective_minutes <= m1_max:
+        return 1
+    if effective_minutes <= m2_max:
+        return 2
+    if effective_minutes <= m3_max:
+        return 3
+    return 5 if is_holiday else 4
 
 
 def estimate_daily_capacity(
@@ -121,11 +136,12 @@ def estimate_daily_capacity(
     window_end_override: datetime | None = None,
 ) -> dict[str, Any]:
     """
-    Estimate realistic daily capacity using:
+    Estimate realistic daily capacity in minutes using:
       1. Active window minus timed events (with buffer) and fixed meal/bath blocks
-      2. Conservative 55% efficiency scaling (plus busy-schedule fatigue drag, capped at 180 min)
+      2. Conservative margin scaling (efficiency + fatigue drag) snapped to 5 tiers:
+         30 / 90 / 150 / 210 (weekday) / 240 (weekend/holiday) min
       3. Smart 3-way classification of all-day events (heavy / partial / memo / ambiguous)
-      4. Optional user 1-character override (highest priority)
+      4. Optional Discord schedule hint or manual override (highest priority)
     """
     rules = rules or load_schedule_rules()
     is_weekend = target_date.weekday() >= 5
@@ -154,6 +170,15 @@ def estimate_daily_capacity(
             "busy_summary": [],
         }
 
+    # Merge calendar events with any Discord schedule hint events stored on override
+    combined_events = list(events)
+    if override and override.get("hint_events"):
+        existing_sigs = {(e.get("summary", ""), e.get("start_at", "")[:16]) for e in combined_events}
+        for he in override["hint_events"]:
+            sig = (he.get("summary", ""), he.get("start_at", "")[:16])
+            if sig not in existing_sigs:
+                combined_events.append(he)
+
     buffer_td = timedelta(minutes=int(rules.get("event_buffer_minutes", 15)))
     day_key = DAY_KEYS[target_date.weekday()]
 
@@ -161,21 +186,25 @@ def estimate_daily_capacity(
     busy_summary: list[dict[str, Any]] = []
     all_day_classifications: list[dict[str, str]] = []
     ambiguous_all_day: list[str] = []
+    is_holiday = is_weekend
 
-    for ev in events:
+    for ev in combined_events:
         s = parse_iso_jst(ev["start_at"])
         e = parse_iso_jst(ev["end_at"])
         if not s or not e:
             continue
         if ev.get("all_day"):
             if s.date() <= target_date <= (e - timedelta(seconds=1)).date():
-                kind = classify_all_day_event(ev["summary"], rules)
-                all_day_classifications.append({"summary": ev["summary"], "kind": kind})
+                summary = ev["summary"]
+                if any(w in summary for w in ("祝日", "休日", "振替休日", "全休")):
+                    is_holiday = True
+                kind = classify_all_day_event(summary, rules)
+                all_day_classifications.append({"summary": summary, "kind": kind})
                 if kind == "ambiguous":
-                    ambiguous_all_day.append(ev["summary"])
+                    ambiguous_all_day.append(summary)
                 busy_summary.append(
                     {
-                        "summary": ev["summary"],
+                        "summary": summary,
                         "time_range": "終日",
                         "calendar_name": ev.get("calendar_name", "iPhone"),
                         "all_day": True,
@@ -223,11 +252,10 @@ def estimate_daily_capacity(
     if cursor < win_end:
         free_intervals.append((cursor, win_end))
 
-    pomo_len = int(rules.get("pomodoro_minutes", 25))
-    slot_len = int(rules.get("slot_minutes", 30))
-    min_slot = int(rules.get("min_slot_minutes", 25))
-    efficiency = float(rules.get("free_time_efficiency", 0.55))
-    fatigue_ratio = float(rules.get("busy_fatigue_ratio", 0.25))
+    alloc_unit = int(rules.get("allocation_unit_minutes", 15))
+    min_slot = int(rules.get("min_slot_minutes", 15))
+    efficiency = float(rules.get("free_time_efficiency", 0.45))
+    fatigue_ratio = float(rules.get("busy_fatigue_ratio", 0.08))
 
     free_slots: list[dict[str, Any]] = []
     raw_free_minutes = 0
@@ -236,29 +264,30 @@ def estimate_daily_capacity(
         if dur < min_slot:
             continue
         raw_free_minutes += dur
-        est_slot_pomos = max(1, int((dur * efficiency) // pomo_len)) if dur >= min_slot else 0
+        est_usable = max(alloc_unit, int((dur * efficiency) // alloc_unit) * alloc_unit) if dur >= min_slot else 0
         free_slots.append(
             {
                 "start": fs.strftime("%H:%M"),
                 "end": fe.strftime("%H:%M"),
                 "minutes": dur,
-                "pomodoros": est_slot_pomos,
+                "usable_minutes": est_usable,
             }
         )
 
-    # Partial window (e.g. 18:00-22:00 evening check): conservative 55% scaling capped by evening_max_pomodoros
+    # Partial window (e.g. 18:00-22:00 evening check)
     if is_partial_window:
         eff_min = int(raw_free_minutes * efficiency)
-        evening_cap = int(rules.get("evening_max_pomodoros", 3))
+        evening_cap = int(rules.get("evening_max_minutes", 90))
         if any(c["kind"] == "heavy" for c in all_day_classifications):
-            pomos = min(1, max(0, eff_min // pomo_len))
+            avail_min = min(30, (eff_min // alloc_unit) * alloc_unit)
         else:
-            pomos = min(evening_cap, max(0, eff_min // pomo_len))
+            avail_min = min(evening_cap, (eff_min // alloc_unit) * alloc_unit)
         if override:
-            lvl = int(override["level"])
-            pomos = min(pomos, int(override["target_pomodoros"]))
+            ov_min = int(override.get("target_minutes") or (int(override.get("target_pomodoros", 0)) * 25))
+            avail_min = min(avail_min, ov_min)
+            lvl = max(1, min(5, int(override["level"])))
         else:
-            lvl = 1 if pomos <= 1 else (2 if pomos == 2 else 3)
+            lvl = nearest_level_for_minutes(avail_min, is_holiday=is_holiday, rules=rules)
         spec = get_mode_spec(lvl, rules)
         return {
             "plan_date": target_date.isoformat(),
@@ -266,53 +295,52 @@ def estimate_daily_capacity(
             "fixed_blocked_minutes": fixed_minutes,
             "raw_free_minutes": raw_free_minutes,
             "effective_minutes": eff_min,
-            "available_minutes": pomos * pomo_len,
-            "available_pomodoros": pomos,
+            "available_minutes": avail_min,
+            "available_pomodoros": avail_min // 25,
             "capacity_level": lvl,
             "capacity_mode": spec["name"],
             "is_override": bool(override),
             "all_day_classifications": all_day_classifications,
             "ambiguous_all_day_events": ambiguous_all_day,
-            "capacity_reason": f"夕方残り枠({int(efficiency*100)}%換算)",
+            "capacity_reason": f"夕方残り枠（余白考慮 {format_minutes_ja(avail_min)}）",
             "free_slots": free_slots,
             "busy_summary": busy_summary,
         }
 
-    # Full-day 4-tier flexible estimation
-    eff_unclamped = max(0, int(raw_free_minutes * efficiency - busy_minutes * fatigue_ratio))
-    effective_minutes = min(180, eff_unclamped)
-    level, pomos = _minutes_to_level_and_pomos(effective_minutes, rules)
-    reasons = [f"空き{raw_free_minutes}分×{int(efficiency*100)}%換算→実効約{effective_minutes}分"]
+    # Full-day 5-tier estimation
+    effective_minutes = max(0, int(raw_free_minutes * efficiency - busy_minutes * fatigue_ratio))
+    level = _effective_minutes_to_level(effective_minutes, is_holiday=is_holiday, rules=rules)
+    reasons = [f"空き{raw_free_minutes}分から移動・休憩余白を差し引き→実効目安約{effective_minutes}分"]
 
-    # Apply smart all-day event rules
+    # Smart all-day event rules
     heavy_evs = [c["summary"] for c in all_day_classifications if c["kind"] == "heavy"]
     partial_evs = [c["summary"] for c in all_day_classifications if c["kind"] == "partial"]
     memo_evs = [c["summary"] for c in all_day_classifications if c["kind"] == "memo"]
 
     if heavy_evs:
         level = 1
-        pomos = int(get_mode_spec(1, rules).get("default_pomodoros", 1))
-        reasons.append(f"重い終日予定({', '.join(heavy_evs[:2])})→ほぼ無理日")
+        reasons.append(f"重い終日予定（{', '.join(heavy_evs[:2])}）→ほぼ無理日")
     elif partial_evs:
         old_lvl = level
-        level = max(1, level - 1)
+        level = _step_down_level(level)
         if level != old_lvl:
-            pomos = int(get_mode_spec(level, rules).get("default_pomodoros", pomos))
-        reasons.append(f"一部消費予定({', '.join(partial_evs[:2])})→1段階ダウン")
+            reasons.append(f"一部消費予定（{', '.join(partial_evs[:2])}）→1段階ダウン")
     if memo_evs:
-        reasons.append(f"締切/メモ予定({', '.join(memo_evs[:2])})→減算なし")
+        reasons.append(f"締切/メモ予定（{', '.join(memo_evs[:2])}）→減算なし")
 
     is_override = False
     if override:
-        level = max(1, min(4, int(override["level"])))
+        level = max(1, min(5, int(override["level"])))
         spec = get_mode_spec(level, rules)
-        pomos = int(override["target_pomodoros"])
+        avail_min = int(override.get("target_minutes") or spec["target_minutes"])
+        mode_name = override.get("mode_name") or spec["name"]
         is_override = True
-        reasons = [f"手動上書き({override.get('source', 'Discord')}): {spec['name']}"]
+        src = override.get("source", "Discord")
+        reasons = [f"{src}指定: {mode_name}（{format_minutes_ja(avail_min)}）"]
     else:
         spec = get_mode_spec(level, rules)
-        # Respect mode bounds and global daily cap
-        pomos = max(int(spec.get("min_pomodoros", 1)), min(int(spec.get("max_pomodoros", 7)), pomos))
+        avail_min = int(spec["target_minutes"])
+        mode_name = spec["name"]
 
     return {
         "plan_date": target_date.isoformat(),
@@ -320,10 +348,10 @@ def estimate_daily_capacity(
         "fixed_blocked_minutes": fixed_minutes,
         "raw_free_minutes": raw_free_minutes,
         "effective_minutes": effective_minutes,
-        "available_minutes": pomos * pomo_len,
-        "available_pomodoros": pomos,
+        "available_minutes": avail_min,
+        "available_pomodoros": max(1, (avail_min + 24) // 25) if avail_min > 0 else 0,
         "capacity_level": level,
-        "capacity_mode": spec["name"],
+        "capacity_mode": mode_name,
         "is_override": is_override,
         "all_day_classifications": all_day_classifications,
         "ambiguous_all_day_events": ambiguous_all_day,
@@ -336,41 +364,59 @@ def estimate_daily_capacity(
 def apply_capacity_override(
     db: PlannerDB,
     target_date: date,
-    level: int,
+    level: int | None = None,
+    target_minutes: int | None = None,
     source: str = "Discord",
     note: str = "",
+    hint_events: list[dict[str, Any]] | None = None,
+    custom_headline: str | None = None,
 ) -> dict[str, Any]:
     """
-    Save manual 1..4 capacity override for `target_date` and immediately recalculate:
-      - Daily availability & pomodoro cap
+    Save manual capacity override (by 5-tier level or explicit minutes) for `target_date`
+    and immediately recalculate:
+      - Daily availability & minute cap
       - Backward study plan (`daily_plans`)
-      - Active exam roadmap daily range (`study_roadmap_days`: low-energy <=25m if level==1, else replan)
+      - Active exam roadmap daily range (`study_roadmap_days`: low-energy <=25m if <=30m, else replan)
     """
     from .planner import generate_study_plan, refresh_availability_horizon
     from .roadmap_planner import activate_low_energy_mode, replan_remaining_days
 
     rules = load_schedule_rules()
-    lvl = max(1, min(4, int(level)))
-    spec = get_mode_spec(lvl, rules)
-    target_pomos = int(spec.get("default_pomodoros", lvl))
+    is_holiday = target_date.weekday() >= 5
+
+    if level is None and target_minutes is None:
+        raise ValueError("Either level or target_minutes must be specified.")
+
+    if level is not None:
+        lvl = max(1, min(5, int(level)))
+        spec = get_mode_spec(lvl, rules)
+        final_minutes = int(target_minutes) if target_minutes is not None else int(spec["target_minutes"])
+    else:
+        final_minutes = max(15, int(target_minutes or 150))
+        lvl = nearest_level_for_minutes(final_minutes, is_holiday=is_holiday, rules=rules)
+        spec = get_mode_spec(lvl, rules)
+
+    mode_name = spec["name"]
+    if target_minutes is not None and final_minutes != int(spec["target_minutes"]):
+        mode_name = f"{spec['name']}・カスタム"
 
     db.backup(reason=f"capacity_override_{target_date.isoformat()}")
     ov = db.save_capacity_override(
         plan_date=target_date,
         level=lvl,
-        mode_name=spec["name"],
-        target_pomodoros=target_pomos,
+        mode_name=mode_name,
+        target_minutes=final_minutes,
         source=source,
         note=note,
+        hint_events=hint_events,
     )
 
-    # Refresh availability & replan tasks from target_date
     refresh_availability_horizon(db, target_date, horizon_days=14)
     plan_res = generate_study_plan(db, start_date=target_date, create_backup=False)
 
     # Recalculate active study roadmaps for target_date
     roadmap_updates: list[dict[str, Any]] = []
-    if lvl == 1:
+    if final_minutes <= 30:
         adjusted = activate_low_energy_mode(db, target_date=target_date)
         for item in adjusted:
             roadmap_updates.append(
@@ -395,24 +441,26 @@ def apply_capacity_override(
                     }
                 )
 
-    # Regenerate daily plans once more if roadmap guides changed
     if roadmap_updates:
         plan_res = generate_study_plan(db, start_date=target_date, create_backup=False)
 
     missions = plan_res["today_plans"]
     d_label = f"{target_date.month}/{target_date.day}"
     mission_lines = [
-        f"- {'⭐ ' if m.get('is_first_step') else ''}**{m['task_title']}**（{m['allocated_pomodoros']}ポモ＝{m['allocated_minutes']}分）"
+        f"- {'⭐ ' if m.get('is_first_step') else ''}**{m['task_title']}**（{format_minutes_ja(m['allocated_minutes'])}）"
         for m in missions
     ] or ["- 割当タスクなし"]
     rm_lines = [
-        f"- 📖 **{u['subject_name']}**: {u['range_label']}（目安{u['estimated_minutes']}分）"
+        f"- 📖 **{u['subject_name']}**: {u['range_label']}（目安 {format_minutes_ja(u['estimated_minutes'])}）"
         for u in roadmap_updates
     ]
     rm_block = ("\n\n**テスト勉強範囲の再計算**\n" + "\n".join(rm_lines)) if rm_lines else ""
 
+    headline = custom_headline or (
+        f"🎛️ **{d_label} の余力を `{mode_name}（{format_minutes_detail(final_minutes)}）` に変更し、即再計算しました！**"
+    )
     reply = (
-        f"🎛️ **{d_label} の余力を `{lvl}: {spec['name']}（{target_pomos}ポモ＝{target_pomos * 25}分上限）` に変更し、即再計算しました！**\n\n"
+        f"{headline}\n\n"
         f"**再計算後のミッション**\n"
         + "\n".join(mission_lines)
         + rm_block
@@ -422,8 +470,8 @@ def apply_capacity_override(
         "override": ov,
         "target_date": target_date.isoformat(),
         "level": lvl,
-        "mode_name": spec["name"],
-        "target_pomodoros": target_pomos,
+        "mode_name": mode_name,
+        "target_minutes": final_minutes,
         "missions": missions,
         "roadmap_updates": roadmap_updates,
         "roadmap_ids": [u["roadmap_id"] for u in roadmap_updates],
@@ -437,80 +485,111 @@ def detect_and_handle_capacity_override(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """
-    Detect Discord / chat 1-char or short capacity override replies:
-      - Bare `1` / `2` / `3` / `4` (targets tomorrow at 21:00-23:59 JST, today otherwise)
-      - Explicit day: `今日1`, `明日3`, `明日の余力2`
-      - Natural phrases: `今日ムリ`, `明日無理`, `バタバタ`, `軽め`, `ふつう`, `がっつり`
-      - Reset: `余力リセット` / `明日リセット`
+    Unified entrypoint for Discord / chat capacity updates:
+      - 5-tier shortcuts & mode names ("1".."5", "明日はバタバタ日", "今日ムリ")
+      - Explicit minutes/hours ("明日は120分くらい", "今日は45分だけ")
+      - Natural-language schedule hints ("明日は3限まで授業で18時からバイト", "明日は昼から友達と遊ぶ")
+      - Reset ("余力リセット")
     """
-    base_now = (now or now_jst()).astimezone(JST)
-    today = base_now.date()
-    text = raw_text.strip().translate(FULLWIDTH_DIGITS)
-    if not text or len(text) > 20:
+    rules = load_schedule_rules()
+    parsed = parse_capacity_or_schedule_input(raw_text, now=now, rules=rules)
+    if not parsed.get("matched"):
         return {"matched": False}
 
-    # Explicit reset
-    m_reset = re.match(r"^(今日|明日)?(?:の)?余力リセット$", text)
-    if m_reset:
-        day_word = m_reset.group(1)
-        target = (today + timedelta(days=1)) if (day_word == "明日" or (not day_word and base_now.hour >= 21)) else today
+    action = parsed["action"]
+    target_date: date = parsed["target_date"]
+    d_label = f"{target_date.month}/{target_date.day}"
+
+    if action == "reset":
         db.backup(reason="capacity_override_clear")
-        db.clear_capacity_override(target)
+        db.clear_capacity_override(target_date)
         from .planner import generate_study_plan, refresh_availability_horizon
 
-        avails = refresh_availability_horizon(db, target, horizon_days=14)
-        generate_study_plan(db, start_date=target, create_backup=False)
-        av = avails[target]
+        avails = refresh_availability_horizon(db, target_date, horizon_days=14)
+        generate_study_plan(db, start_date=target_date, create_backup=False)
+        av = avails[target_date]
         return {
             "matched": True,
             "action": "reset",
-            "target_date": target.isoformat(),
+            "target_date": target_date.isoformat(),
             "roadmap_ids": [],
             "reply": (
-                f"🔄 **{target.month}/{target.day} の手動上書きを解除し、カレンダー自動推定に戻しました**\n"
-                f"・推定モード: **{av['capacity_mode']}（{av['available_pomodoros']}ポモ＝{av['available_minutes']}分）**"
+                f"🔄 **{d_label} の手動指定を解除し、カレンダー自動推定に戻しました**\n"
+                f"・推定モード: **{av['capacity_mode']}（{format_minutes_detail(av['available_minutes'])}）**"
             ),
         }
 
-    level: int | None = None
-    day_word: str | None = None
+    if action == "mode_override":
+        res = apply_capacity_override(
+            db,
+            target_date=target_date,
+            level=int(parsed["level"]),
+            source="Discord",
+            note=parsed["raw_text"],
+        )
+        return {"matched": True, "action": "override", **res}
 
-    # 1. Single digit or explicit `<今日|明日>? 余力? <1-4>`
-    m_num = re.match(r"^(今日|明日)?(?:の)?(?:余力)?\s*([1-4])$", text)
-    if m_num:
-        day_word = m_num.group(1)
-        level = int(m_num.group(2))
+    if action == "minutes_override":
+        t_min = int(parsed["target_minutes"])
+        res = apply_capacity_override(
+            db,
+            target_date=target_date,
+            target_minutes=t_min,
+            source="Discord",
+            note=parsed["raw_text"],
+        )
+        return {"matched": True, "action": "minutes_override", **res}
+
+    # action == "schedule_hint"
+    hint_events: list[dict[str, Any]] = parsed.get("hint_events", [])
+    existing_events = db.list_calendar_events(target_date, target_date)
+    combined = list(existing_events)
+    if parsed.get("is_explicit_free_day"):
+        # User explicitly declared a free day -> ignore calendar clutter for estimate
+        combined = []
     else:
-        # 2. Natural short phrases
-        phrase_map = [
-            (r"^(今日|明日)?(?:は)?(?:ムリ|無理|ほぼ無理|最低限|無理日)$", 1),
-            (r"^(今日|明日)?(?:は)?(?:バタバタ|ばたばた|軽め|忙しめ)$", 2),
-            (r"^(今日|明日)?(?:は)?(?:ふつう|普通|通常)$", 3),
-            (r"^(今日|明日)?(?:は)?(?:がっつり|ガッツリ|集中日)$", 4),
-        ]
-        for pat, lvl in phrase_map:
-            m = re.match(pat, text)
-            if m:
-                day_word = m.group(1)
-                level = lvl
-                break
+        existing_sigs = {(e.get("summary", ""), e.get("start_at", "")[:16]) for e in combined}
+        for he in hint_events:
+            sig = (he.get("summary", ""), he.get("start_at", "")[:16])
+            if sig not in existing_sigs:
+                combined.append(he)
 
-    if level is None:
-        return {"matched": False}
+    est = estimate_daily_capacity(target_date=target_date, events=combined, rules=rules, override=None)
+    lvl = int(est["capacity_level"])
+    est_min = int(est["available_minutes"])
+    mode_name = est["capacity_mode"]
 
-    if day_word == "明日":
-        target_date = today + timedelta(days=1)
-    elif day_word == "今日":
-        target_date = today
+    if parsed.get("is_explicit_free_day"):
+        parsed_summary = "予定なし（フリー）"
     else:
-        # 21:00-23:59 JST: right around 23:00 tomorrow check -> target tomorrow
-        target_date = (today + timedelta(days=1)) if base_now.hour >= 21 else today
+        parts = []
+        for he in hint_events:
+            if he.get("all_day"):
+                parts.append(f"終日 {he['summary']}")
+            else:
+                parts.append(f"{he['start_at'][11:16]}-{he['end_at'][11:16]} {he['summary']}")
+        parsed_summary = " / ".join(parts)
 
+    headline = (
+        f"🗓️ **{d_label} の予定を受け取り、使える時間を自動計算しました！**\n"
+        f"・読み取った予定: {parsed_summary}\n"
+        f"・移動・ご飯・休憩の余白を考慮した使える目安: **{mode_name}（{format_minutes_detail(est_min)}）**\n"
+        f"（※体感と違えば「{d_label[0:0]}明日は120分くらい」「明日はバタバタ日」等でいつでも上書きできます）"
+    )
     res = apply_capacity_override(
         db,
         target_date=target_date,
-        level=level,
-        source="Discord",
-        note=raw_text.strip(),
+        level=lvl,
+        target_minutes=est_min,
+        source="Discord予定申告",
+        note=parsed["raw_text"],
+        hint_events=hint_events,
+        custom_headline=headline,
     )
-    return {"matched": True, "action": "override", **res}
+    return {
+        "matched": True,
+        "action": "schedule_hint",
+        "parsed_events": hint_events,
+        "estimated_capacity": est,
+        **res,
+    }
