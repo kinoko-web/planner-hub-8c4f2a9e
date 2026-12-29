@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 CLI entrypoint for 07:30 (morning), 18:00 (evening), and 23:00 (night) notifications
-to Discord (Webhook) and LINE Messaging API (Push).
+to Discord (Webhook + 23:00 casual "明日何する〜？" intake-channel check-in) and LINE Messaging API (Push).
 Supports `--dry-run` for local preview without sending external API calls.
 """
 
@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,10 +18,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.adapters.discord_client import send_webhook
+from scripts.adapters.discord_client import send_channel_reply, send_webhook
 from scripts.adapters.line_client import send_push_message
-from scripts.core.config import today_jst
+from scripts.core.config import get_env, today_jst
 from scripts.core.db import PlannerDB
+from scripts.core.nightly_checkin import build_nightly_checkin_prompt
 from scripts.core.notifier import (
     build_evening_messages,
     build_morning_messages,
@@ -36,6 +37,14 @@ from scripts.core.planner import (
 from scripts.core.roadmap_planner import build_today_roadmap_overlays
 
 
+def _is_configured(key: str) -> bool:
+    val = get_env(key)
+    if not val:
+        return False
+    lower = val.lower()
+    return not (lower.startswith("xxxx") or lower.startswith("0000") or "xxxxxxxx" in lower)
+
+
 def prepare_and_send_notification(
     db: PlannerDB,
     slot: str,
@@ -45,6 +54,9 @@ def prepare_and_send_notification(
     force: bool = False,
 ) -> dict[str, Any]:
     """Generate slot messages and optionally dispatch to Discord and/or LINE."""
+    checkin_prompt = ""
+    tomorrow_date = target_date + timedelta(days=1)
+
     if slot == "morning":
         plan_result = generate_study_plan(db, start_date=target_date, create_backup=not dry_run)
         reminders = collect_deadline_reminders(db, target_date=target_date)
@@ -63,6 +75,12 @@ def prepare_and_send_notification(
     elif slot == "night":
         rollover = run_night_rollover(db, target_date=target_date)
         messages = build_night_messages(rollover)
+        checkin_prompt = build_nightly_checkin_prompt(
+            tomorrow_date=tomorrow_date,
+            tomorrow_availability=rollover["tomorrow_availability"],
+            tomorrow_missions=rollover["tomorrow_missions"],
+        )
+        messages["discord_checkin"] = checkin_prompt
     else:
         raise ValueError(f"Unsupported notification slot: {slot}")
 
@@ -88,6 +106,29 @@ def prepare_and_send_notification(
             res = send_push_message(text)
             db.record_notification(slot, target_date, ch, text, dry_run=False)
             delivery[ch] = {"status": "sent", "detail": res}
+
+    # At 23:00 (night), also send casual "🌙 明日何する〜？" check-in to Discord intake channel
+    if slot == "night" and checkin_prompt and ("discord" in targets):
+        if dry_run:
+            db.record_notification("night_checkin", target_date, "discord", checkin_prompt, dry_run=True)
+            delivery["discord_checkin"] = {"status": "dry_run", "chars": len(checkin_prompt)}
+        elif not force and db.has_sent_notification("night_checkin", target_date, "discord"):
+            delivery["discord_checkin"] = {"status": "skipped_already_sent"}
+        else:
+            prompt_msg_id = ""
+            if _is_configured("DISCORD_BOT_TOKEN") and _is_configured("DISCORD_INTAKE_CHANNEL_ID"):
+                resp = send_channel_reply(checkin_prompt)
+                prompt_msg_id = str(resp.get("id") or "")
+                delivery["discord_checkin"] = {"status": "sent_channel", "message_id": prompt_msg_id}
+            else:
+                res_wh = send_webhook(checkin_prompt)
+                delivery["discord_checkin"] = {"status": "sent_webhook", "detail": res_wh}
+            db.save_nightly_checkin(
+                target_date=tomorrow_date,
+                prompt_message_id=prompt_msg_id,
+                status="pending",
+            )
+            db.record_notification("night_checkin", target_date, "discord", checkin_prompt, dry_run=False)
 
     return {
         "slot": slot,
@@ -127,6 +168,9 @@ def main() -> None:
         if args.channel in ("discord", "both"):
             print("\n--- Discord ---")
             print(result["messages"]["discord"])
+            if result["messages"].get("discord_checkin"):
+                print("\n--- Discord 23:00 明日何する〜？ ---")
+                print(result["messages"]["discord_checkin"])
         if args.channel in ("line", "both"):
             print("\n--- LINE Messaging API ---")
             print(result["messages"]["line"])

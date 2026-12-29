@@ -71,16 +71,18 @@ def _run_discord_catchup(db: PlannerDB, dry_run: bool) -> dict[str, Any]:
             _save_poll_state(msg_id)
             continue
 
-        clarify_match = re.match(r"^(in_[a-f0-9]{10})\s+(.+)$", content)
-        if clarify_match:
-            res = resolve_pending_due(db, clarify_match.group(1), clarify_match.group(2))
-        else:
-            ref_msg = msg.get("referenced_message") or {}
-            ref_match = re.search(r"(in_[a-f0-9]{10})", ref_msg.get("content") or "")
-            if ref_match:
-                res = resolve_pending_due(db, ref_match.group(1), content)
-            else:
-                res = intake_memo(db, raw_text=content, source="Discord", source_ref=msg_id)
+        ref_msg = msg.get("referenced_message") or {}
+        ref_content = ref_msg.get("content") or None
+        ref_msg_id = str(ref_msg.get("id") or "") or None
+        from scripts.discord_bot import _process_text_sync
+
+        res = _process_text_sync(
+            db,
+            message_id=msg_id,
+            content=content,
+            ref_content=ref_content,
+            ref_message_id=ref_msg_id,
+        )
 
         if not dry_run and res.get("reply") and res.get("status") != "already_processed":
             send_channel_reply(str(res["reply"]), reply_to_message_id=msg_id)

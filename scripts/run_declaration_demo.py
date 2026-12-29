@@ -172,7 +172,64 @@ def run_declaration_demo() -> None:
     assert db.get_daily_declaration(day3) is None
     assert all(p["plan_origin"] == "auto" for p in db.list_daily_plans(day3, day3))
 
-    print("\n✅ 半自動モード（無返信たたき台・60分だけ宣言・変更・複数指定・取消）の全テストが通過しました！")
+    print("\n" + "=" * 74)
+    print("PATTERN 4: 23:00「明日何する〜？」確認＆複合返信（予定＋やりたいこと）テスト")
+    print("=" * 74)
+    from scripts.core.nightly_checkin import detect_and_handle_nightly_checkin_reply
+
+    night_p4 = prepare_and_send_notification(db, slot="night", target_date=day3, channel="both", dry_run=True)
+    checkin_prompt = night_p4["messages"]["discord_checkin"]
+    print("\n--- [23:00 Discord: 明日何する〜？] ---")
+    print(checkin_prompt)
+    assert "何する〜？" in checkin_prompt
+    _assert_no_pomo("checkin prompt", checkin_prompt)
+
+    # Simulate pending check-in stored for 2027-01-01
+    day4 = date(2027, 1, 1)
+    now_2305 = datetime(2026, 12, 31, 23, 5, tzinfo=JST)
+    db.save_nightly_checkin(day4, prompt_message_id="msg_checkin_001", status="pending", asked_at=now_2305.isoformat())
+
+    # Guard check: normal future-dated task memo at 23:06 is NOT swallowed by check-in!
+    not_swallowed = detect_and_handle_nightly_checkin_reply(db, "1/10 英語レポート提出", now=now_2305)
+    assert not_swallowed["matched"] is False
+
+    # Casual combined reply WITHOUT "明日は" or "やる": schedule + exclusive goal!
+    chk_reply = detect_and_handle_nightly_checkin_reply(
+        db,
+        "3限まで授業で18時からバイト、音響レポート60分だけ",
+        ref_message_id="msg_checkin_001",
+        now=now_2305,
+    )
+    print("\n[23:05 返信: 「3限まで授業で18時からバイト、音響レポート60分だけ」]")
+    print(chk_reply["reply"])
+    assert chk_reply["matched"] and chk_reply["action"] == "answered"
+    assert chk_reply["capacity_updated"] and chk_reply["declaration_updated"]
+    assert chk_reply["capacity_result"]["target_minutes"] == 90
+    assert chk_reply["declaration_result"]["exclusive_only"] is True
+    assert chk_reply["declaration_result"]["locked_plans"][0]["task_id"] == t_acoustics["id"]
+    assert chk_reply["declaration_result"]["locked_plans"][0]["allocated_minutes"] == 60
+    _assert_no_pomo("checkin reply", chk_reply["reply"])
+
+    # Verify next morning 07:30 reflects BOTH the schedule & locked goal!
+    morning_day4 = prepare_and_send_notification(db, slot="morning", target_date=day4, channel="both", dry_run=True)
+    print("\n--- [翌朝 07:30（23時チェックイン返信を自動反映）] ---")
+    print(morning_day4["messages"]["discord"])
+    assert "バタバタ日" in morning_day4["messages"]["discord"]
+    assert "1〜3限 授業" in morning_day4["messages"]["discord"]
+    assert "18:00-22:00 バイト" in morning_day4["messages"]["discord"]
+    assert "今日自分で決めたこと（固定）" in morning_day4["messages"]["discord"]
+    assert "音響レポート" in morning_day4["messages"]["discord"]
+    _assert_no_pomo("day4 morning", morning_day4["messages"]["discord"])
+
+    # Verify skip reply ("お任せ") marks skipped cleanly
+    day5 = date(2027, 1, 2)
+    now_d4_night = datetime(2027, 1, 1, 23, 5, tzinfo=JST)
+    db.save_nightly_checkin(day5, prompt_message_id="msg_checkin_002", status="pending", asked_at=now_d4_night.isoformat())
+    skip_res = detect_and_handle_nightly_checkin_reply(db, "お任せ", now=now_d4_night)
+    print(f"\n[23:05 返信: 「お任せ」] {skip_res['reply']}")
+    assert skip_res["matched"] and skip_res["action"] == "skipped"
+
+    print("\n✅ 半自動モード＋23時「明日何する〜？」チェックインの全テストが通過しました！")
 
 
 if __name__ == "__main__":

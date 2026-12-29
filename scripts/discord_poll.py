@@ -75,41 +75,53 @@ def main() -> None:
         else:
             # Also check if message is a direct Discord reply to a bot clarification prompt containing `in_...`
             ref_msg = msg.get("referenced_message") or {}
-            ref_match = re.search(r"(in_[a-f0-9]{10})", ref_msg.get("content") or "")
+            ref_content = ref_msg.get("content") or ""
+            ref_msg_id = str(ref_msg.get("id") or "") or None
+            ref_match = re.search(r"(in_[a-f0-9]{10})", ref_content)
             if ref_match:
                 res = resolve_pending_due(db, ref_match.group(1), content)
             else:
                 from scripts.core.capacity import detect_and_handle_capacity_override
                 from scripts.core.daily_declaration import detect_and_handle_daily_declaration
+                from scripts.core.nightly_checkin import detect_and_handle_nightly_checkin_reply
                 from scripts.core.recurring import detect_and_handle_recurring_command
                 from scripts.core.roadmap_feedback import detect_and_handle_feedback
                 from scripts.core.triage import detect_and_handle_triage_reply
 
-                cap = detect_and_handle_capacity_override(db, content)
-                if cap.get("matched"):
-                    res = {"status": f"capacity_{cap.get('action')}", "reply": cap.get("reply")}
+                chk = detect_and_handle_nightly_checkin_reply(
+                    db,
+                    content,
+                    ref_message_id=ref_msg_id,
+                    ref_content=ref_content,
+                )
+                if chk.get("matched"):
+                    res = {"status": f"nightly_checkin_{chk.get('action')}", "reply": chk.get("reply")}
                 else:
-                    decl = detect_and_handle_daily_declaration(db, content)
-                    if decl.get("matched"):
-                        res = {"status": f"declaration_{decl.get('action')}", "reply": decl.get("reply")}
+                    cap = detect_and_handle_capacity_override(db, content)
+                    if cap.get("matched"):
+                        res = {"status": f"capacity_{cap.get('action')}", "reply": cap.get("reply")}
                     else:
-                        tri = detect_and_handle_triage_reply(db, content)
-                        if tri.get("matched"):
-                            res = {"status": f"triage_{tri.get('status')}", "reply": tri.get("reply")}
-                            registered_any = True
+                        decl = detect_and_handle_daily_declaration(db, content)
+                        if decl.get("matched"):
+                            res = {"status": f"declaration_{decl.get('action')}", "reply": decl.get("reply")}
                         else:
-                            rec = detect_and_handle_recurring_command(db, content)
-                            if rec.get("matched"):
-                                res = {"status": f"recurring_{rec.get('action')}", "reply": rec.get("reply")}
-                                if rec.get("generated"):
-                                    registered_any = True
+                            tri = detect_and_handle_triage_reply(db, content)
+                            if tri.get("matched"):
+                                res = {"status": f"triage_{tri.get('status')}", "reply": tri.get("reply")}
+                                registered_any = True
                             else:
-                                fb = detect_and_handle_feedback(db, content)
-                                if fb.get("matched"):
-                                    res = {"status": f"roadmap_{fb.get('action')}", "reply": fb.get("reply")}
-                                    registered_any = True
+                                rec = detect_and_handle_recurring_command(db, content)
+                                if rec.get("matched"):
+                                    res = {"status": f"recurring_{rec.get('action')}", "reply": rec.get("reply")}
+                                    if rec.get("generated"):
+                                        registered_any = True
                                 else:
-                                    res = intake_memo(db, raw_text=content, source="Discord", source_ref=msg_id)
+                                    fb = detect_and_handle_feedback(db, content)
+                                    if fb.get("matched"):
+                                        res = {"status": f"roadmap_{fb.get('action')}", "reply": fb.get("reply")}
+                                        registered_any = True
+                                    else:
+                                        res = intake_memo(db, raw_text=content, source="Discord", source_ref=msg_id)
 
         if res.get("status") == "registered":
             registered_any = True

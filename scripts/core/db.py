@@ -322,6 +322,15 @@ CREATE TABLE IF NOT EXISTS daily_declarations (
     source TEXT NOT NULL DEFAULT 'Discord',
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS nightly_checkins (
+    target_date TEXT PRIMARY KEY,
+    asked_at TEXT NOT NULL,
+    prompt_message_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'answered', 'skipped')),
+    reply_text TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -1069,6 +1078,63 @@ class PlannerDB:
                 d["exclusive_only"] = bool(d["exclusive_only"])
                 out.append(d)
             return out
+
+    # ------------------------------------------------------------------
+    # Nightly 23:00 Check-in ("明日何する〜？") State
+    # ------------------------------------------------------------------
+    def save_nightly_checkin(
+        self,
+        target_date: date,
+        prompt_message_id: str = "",
+        status: str = "pending",
+        reply_text: str = "",
+        asked_at: str | None = None,
+    ) -> dict[str, Any]:
+        now_str = now_jst().isoformat()
+        iso = target_date.isoformat()
+        existing = self.get_nightly_checkin(target_date)
+        asked = asked_at or (existing["asked_at"] if existing else now_str)
+        msg_id = prompt_message_id or (existing["prompt_message_id"] if existing else "")
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO nightly_checkins (
+                    target_date, asked_at, prompt_message_id, status, reply_text, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (iso, asked, msg_id, status, reply_text, now_str),
+            )
+        return self.get_nightly_checkin(target_date)  # type: ignore[return-value]
+
+    def get_nightly_checkin(self, target_date: date) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM nightly_checkins WHERE target_date = ?",
+                (target_date.isoformat(),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def find_nightly_checkin_by_message_id(self, message_id: str) -> dict[str, Any] | None:
+        if not message_id:
+            return None
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM nightly_checkins WHERE prompt_message_id = ? LIMIT 1",
+                (str(message_id),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_latest_pending_nightly_checkin(self) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM nightly_checkins
+                WHERE status = 'pending'
+                ORDER BY asked_at DESC
+                LIMIT 1
+                """
+            ).fetchone()
+            return dict(row) if row else None
 
     def save_user_locked_plans(
         self,

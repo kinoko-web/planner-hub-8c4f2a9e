@@ -99,10 +99,12 @@ def _process_text_sync(
     message_id: str,
     content: str,
     ref_content: str | None = None,
+    ref_message_id: str | None = None,
 ) -> dict[str, object]:
-    """Run capacity override / triage / recurring / roadmap feedback OR deterministic intake."""
+    """Run nightly check-in / capacity override / declaration / triage / recurring / roadmap feedback OR deterministic intake."""
     from scripts.core.capacity import detect_and_handle_capacity_override
     from scripts.core.daily_declaration import detect_and_handle_daily_declaration
+    from scripts.core.nightly_checkin import detect_and_handle_nightly_checkin_reply
     from scripts.core.recurring import detect_and_handle_recurring_command
     from scripts.core.roadmap_feedback import detect_and_handle_feedback
     from scripts.core.triage import detect_and_handle_triage_reply
@@ -115,6 +117,21 @@ def _process_text_sync(
         if ref_match:
             res = resolve_pending_due(db, ref_match.group(1), content)
         else:
+            # -1. Reply to 23:00 "明日何する〜？" check-in (handles combined schedule + goals casually!)
+            chk = detect_and_handle_nightly_checkin_reply(
+                db,
+                content,
+                ref_message_id=ref_message_id,
+                ref_content=ref_content,
+            )
+            if chk.get("matched"):
+                reply = str(chk.get("reply", ""))
+                if chk.get("action") == "answered":
+                    if chk.get("roadmap_ids"):
+                        reply += _sync_study_hub_pages(db, list(chk["roadmap_ids"]))
+                    reply += _sync_plan_and_notion(db)
+                return {"status": f"nightly_checkin_{chk.get('action')}", "reply": reply}
+
             # 0. Daily capacity override & schedule hints ("1".."5", "明日は3限まで授業で18時からバイト", "明日は120分くらい")
             cap = detect_and_handle_capacity_override(db, content)
             if cap.get("matched"):
@@ -213,7 +230,9 @@ def run_bot() -> None:
                 return
 
             ref_content = None
+            ref_message_id = None
             if message.reference and message.reference.message_id:
+                ref_message_id = str(message.reference.message_id)
                 try:
                     ref_msg = await message.channel.fetch_message(message.reference.message_id)
                     ref_content = ref_msg.content or ""
@@ -227,6 +246,7 @@ def run_bot() -> None:
                     str(message.id),
                     content,
                     ref_content,
+                    ref_message_id,
                 )
                 reply = res.get("reply")
                 if reply and res.get("status") != "already_processed":
