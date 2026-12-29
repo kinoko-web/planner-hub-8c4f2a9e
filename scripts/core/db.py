@@ -82,6 +82,10 @@ CREATE TABLE IF NOT EXISTS daily_plans (
         CHECK(status IN ('予定', '進行中', '完了', '一部残し', '翌日繰越')),
     carryover_count INTEGER NOT NULL DEFAULT 0,
     adjustment_reason TEXT NOT NULL DEFAULT '',
+    plan_origin TEXT NOT NULL DEFAULT 'auto'
+        CHECK(plan_origin IN ('user_locked', 'auto', 'optional')),
+    user_goal_note TEXT NOT NULL DEFAULT '',
+    lock_order INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
 
@@ -310,6 +314,14 @@ CREATE TABLE IF NOT EXISTS daily_capacity_overrides (
     hint_events_json TEXT NOT NULL DEFAULT '[]',
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS daily_declarations (
+    plan_date TEXT PRIMARY KEY,
+    exclusive_only INTEGER NOT NULL DEFAULT 0,
+    raw_text TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'Discord',
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -340,7 +352,7 @@ class PlannerDB:
         return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
 
     def _run_migrations(self, conn: sqlite3.Connection) -> None:
-        """Idempotently migrate existing SQLite DBs to minute-primary columns & 5-tier overrides."""
+        """Idempotently migrate existing SQLite DBs to minute-primary columns, 5-tier overrides, and daily declarations."""
         # 1. tasks.completed_minutes
         task_cols = self._table_columns(conn, "tasks")
         if "completed_minutes" not in task_cols:
@@ -348,11 +360,17 @@ class PlannerDB:
             conn.execute("UPDATE tasks SET completed_minutes = completed_pomodoros * 25 WHERE completed_minutes = 0 AND completed_pomodoros > 0")
             conn.execute("UPDATE tasks SET estimated_minutes = estimated_pomodoros * 25 WHERE estimated_minutes <= 0 AND estimated_pomodoros > 0")
 
-        # 2. daily_plans.completed_minutes
+        # 2. daily_plans.completed_minutes + semi-auto declaration lock columns
         plan_cols = self._table_columns(conn, "daily_plans")
         if "completed_minutes" not in plan_cols:
             conn.execute("ALTER TABLE daily_plans ADD COLUMN completed_minutes INTEGER NOT NULL DEFAULT 0")
             conn.execute("UPDATE daily_plans SET completed_minutes = completed_pomodoros * 25 WHERE completed_minutes = 0 AND completed_pomodoros > 0")
+        if "plan_origin" not in plan_cols:
+            conn.execute("ALTER TABLE daily_plans ADD COLUMN plan_origin TEXT NOT NULL DEFAULT 'auto'")
+        if "user_goal_note" not in plan_cols:
+            conn.execute("ALTER TABLE daily_plans ADD COLUMN user_goal_note TEXT NOT NULL DEFAULT ''")
+        if "lock_order" not in plan_cols:
+            conn.execute("ALTER TABLE daily_plans ADD COLUMN lock_order INTEGER NOT NULL DEFAULT 0")
 
         # 3. estimation_history minute columns
         eh_cols = self._table_columns(conn, "estimation_history")
@@ -986,6 +1004,179 @@ class PlannerDB:
             return out
 
     # ------------------------------------------------------------------
+    # Daily User Declarations (Semi-Auto Mode)
+    # ------------------------------------------------------------------
+    def save_daily_declaration(
+        self,
+        plan_date: date,
+        exclusive_only: bool = False,
+        raw_text: str = "",
+        source: str = "Discord",
+    ) -> dict[str, Any]:
+        now_str = now_jst().isoformat()
+        iso = plan_date.isoformat()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO daily_declarations (
+                    plan_date, exclusive_only, raw_text, source, updated_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (iso, int(bool(exclusive_only)), raw_text, source, now_str),
+            )
+        return self.get_daily_declaration(plan_date)  # type: ignore[return-value]
+
+    def get_daily_declaration(self, plan_date: date) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM daily_declarations WHERE plan_date = ?",
+                (plan_date.isoformat(),),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["exclusive_only"] = bool(d["exclusive_only"])
+            return d
+
+    def clear_daily_declaration(self, plan_date: date) -> bool:
+        iso = plan_date.isoformat()
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM daily_declarations WHERE plan_date = ?", (iso,))
+            # Convert untouched locked plans back or remove so auto-planner takes over cleanly
+            conn.execute(
+                """
+                DELETE FROM daily_plans
+                WHERE plan_date = ? AND plan_origin = 'user_locked'
+                  AND status = '予定' AND completed_minutes = 0
+                """,
+                (iso,),
+            )
+            conn.execute(
+                """
+                UPDATE daily_plans
+                SET plan_origin = 'auto', user_goal_note = '', lock_order = 0, updated_at = ?
+                WHERE plan_date = ? AND plan_origin = 'user_locked'
+                """,
+                (now_jst().isoformat(), iso),
+            )
+            return cur.rowcount > 0
+
+    def list_daily_declarations(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            out = []
+            for r in conn.execute("SELECT * FROM daily_declarations ORDER BY plan_date ASC").fetchall():
+                d = dict(r)
+                d["exclusive_only"] = bool(d["exclusive_only"])
+                out.append(d)
+            return out
+
+    def save_user_locked_plans(
+        self,
+        plan_date: date,
+        locked_plans: list[dict[str, Any]],
+        replace_existing: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Persist user-declared locked plans for `plan_date` (optionally replacing prior locked rows)."""
+        iso = plan_date.isoformat()
+        now_str = now_jst().isoformat()
+        incoming_keys = {p["mission_key"] for p in locked_plans}
+
+        with self.connect() as conn:
+            existing_rows = conn.execute(
+                """
+                SELECT mission_key, status, completed_minutes, completed_pomodoros, carryover_count, plan_origin
+                FROM daily_plans
+                WHERE plan_date = ?
+                """,
+                (iso,),
+            ).fetchall()
+            existing_map = {r["mission_key"]: dict(r) for r in existing_rows}
+
+            if replace_existing:
+                for mkey, old in existing_map.items():
+                    if mkey not in incoming_keys:
+                        old_done = int(old.get("completed_minutes") or 0)
+                        if old["status"] == "予定" and old_done == 0:
+                            conn.execute("DELETE FROM daily_plans WHERE mission_key = ?", (mkey,))
+                        elif old.get("plan_origin") == "user_locked":
+                            conn.execute(
+                                "UPDATE daily_plans SET plan_origin = 'auto', user_goal_note = '', lock_order = 0, updated_at = ? WHERE mission_key = ?",
+                                (now_str, mkey),
+                            )
+
+            for idx, plan in enumerate(locked_plans, 1):
+                mkey = plan["mission_key"]
+                alloc_min = max(15, int(plan["allocated_minutes"]))
+                alloc_pomo = max(1, (alloc_min + 24) // 25)
+                goal_note = str(plan.get("user_goal_note", ""))
+                lock_order = int(plan.get("lock_order") or idx)
+                old = existing_map.get(mkey)
+                if old:
+                    comp_min = int(old.get("completed_minutes") or 0)
+                    status = old["status"]
+                    if status == "予定" and comp_min > 0:
+                        status = "進行中"
+                    if comp_min >= alloc_min and status != "完了":
+                        status = "完了"
+                    conn.execute(
+                        """
+                        UPDATE daily_plans SET
+                            allocated_pomodoros = ?,
+                            allocated_minutes = ?,
+                            is_first_step = ?,
+                            study_guide = ?,
+                            status = ?,
+                            plan_origin = 'user_locked',
+                            user_goal_note = ?,
+                            lock_order = ?,
+                            adjustment_reason = ?,
+                            updated_at = ?
+                        WHERE mission_key = ?
+                        """,
+                        (
+                            alloc_pomo,
+                            alloc_min,
+                            int(bool(plan.get("is_first_step", idx == 1))),
+                            plan.get("study_guide", ""),
+                            status,
+                            goal_note,
+                            lock_order,
+                            plan.get("adjustment_reason", "本人指定（固定）"),
+                            now_str,
+                            mkey,
+                        ),
+                    )
+                else:
+                    plan_id = f"plan_{uuid.uuid4().hex[:10]}"
+                    conn.execute(
+                        """
+                        INSERT INTO daily_plans (
+                            id, mission_key, plan_date, task_id, notion_page_id,
+                            allocated_pomodoros, allocated_minutes, completed_pomodoros, completed_minutes,
+                            is_first_step, study_guide, status, carryover_count,
+                            adjustment_reason, plan_origin, user_goal_note, lock_order, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, '予定', ?, ?, 'user_locked', ?, ?, ?)
+                        """,
+                        (
+                            plan_id,
+                            mkey,
+                            iso,
+                            plan["task_id"],
+                            plan.get("notion_page_id"),
+                            alloc_pomo,
+                            alloc_min,
+                            int(bool(plan.get("is_first_step", idx == 1))),
+                            plan.get("study_guide", ""),
+                            int(plan.get("carryover_count", 0)),
+                            plan.get("adjustment_reason", "本人指定（固定）"),
+                            goal_note,
+                            lock_order,
+                            now_str,
+                        ),
+                    )
+        return [p for p in self.list_daily_plans(plan_date, plan_date) if p["plan_origin"] == "user_locked"]
+
+    # ------------------------------------------------------------------
     # Daily plans
     # ------------------------------------------------------------------
     def save_daily_plans_for_horizon(
@@ -994,14 +1185,14 @@ class PlannerDB:
         end_date: date,
         plans: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        """Upsert planned missions for [start_date, end_date] while preserving completed/carried logs."""
+        """Upsert planned missions for [start_date, end_date] while strictly protecting user_locked & completed logs."""
         now_str = now_jst().isoformat()
         new_keys = {p["mission_key"] for p in plans}
         with self.connect() as conn:
-            # Preserve completed/in-progress/carried-over rows; only clear untouched future '予定' rows
             existing_rows = conn.execute(
                 """
-                SELECT id, mission_key, status, completed_minutes, completed_pomodoros, notion_page_id, carryover_count
+                SELECT id, mission_key, status, completed_minutes, completed_pomodoros,
+                       notion_page_id, carryover_count, plan_origin, user_goal_note, lock_order
                 FROM daily_plans
                 WHERE plan_date >= ? AND plan_date <= ?
                 """,
@@ -1010,16 +1201,23 @@ class PlannerDB:
             existing_map = {r["mission_key"]: dict(r) for r in existing_rows}
 
             for mkey, old in existing_map.items():
+                # NEVER auto-delete user_locked missions!
+                if (old.get("plan_origin") or "auto") == "user_locked":
+                    continue
                 old_done = int(old.get("completed_minutes") or (int(old.get("completed_pomodoros", 0)) * 25))
                 if mkey not in new_keys and old["status"] == "予定" and old_done == 0:
                     conn.execute("DELETE FROM daily_plans WHERE mission_key = ?", (mkey,))
 
             for plan in plans:
                 mkey = plan["mission_key"]
+                origin = plan.get("plan_origin") or "auto"
                 alloc_min = int(plan.get("allocated_minutes") or (int(plan.get("allocated_pomodoros", 0)) * 25))
                 alloc_pomo = int(plan.get("allocated_pomodoros") or ((alloc_min + 24) // 25 if alloc_min > 0 else 0))
                 old = existing_map.get(mkey)
                 if old:
+                    # NEVER let auto/optional planner overwrite a user_locked row!
+                    if (old.get("plan_origin") or "auto") == "user_locked" and origin != "user_locked":
+                        continue
                     comp_min = int(old.get("completed_minutes") or (int(old.get("completed_pomodoros", 0)) * 25))
                     status = old["status"]
                     if status == "予定" and comp_min > 0:
@@ -1036,6 +1234,9 @@ class PlannerDB:
                             status = ?,
                             carryover_count = ?,
                             adjustment_reason = ?,
+                            plan_origin = ?,
+                            user_goal_note = ?,
+                            lock_order = ?,
                             updated_at = ?
                         WHERE mission_key = ?
                         """,
@@ -1047,6 +1248,9 @@ class PlannerDB:
                             status,
                             max(old["carryover_count"], int(plan.get("carryover_count", 0))),
                             plan.get("adjustment_reason", ""),
+                            origin,
+                            str(plan.get("user_goal_note", old.get("user_goal_note", ""))),
+                            int(plan.get("lock_order", old.get("lock_order", 0))),
                             now_str,
                             mkey,
                         ),
@@ -1061,8 +1265,8 @@ class PlannerDB:
                             id, mission_key, plan_date, task_id, notion_page_id,
                             allocated_pomodoros, allocated_minutes, completed_pomodoros, completed_minutes,
                             is_first_step, study_guide, status, carryover_count,
-                            adjustment_reason, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            adjustment_reason, plan_origin, user_goal_note, lock_order, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             plan_id,
@@ -1079,6 +1283,9 @@ class PlannerDB:
                             plan.get("status", "予定"),
                             int(plan.get("carryover_count", 0)),
                             plan.get("adjustment_reason", ""),
+                            origin,
+                            str(plan.get("user_goal_note", "")),
+                            int(plan.get("lock_order", 0)),
                             now_str,
                         ),
                     )
@@ -1103,7 +1310,11 @@ class PlannerDB:
                 FROM daily_plans dp
                 JOIN tasks t ON dp.task_id = t.id
                 WHERE dp.plan_date >= ? AND dp.plan_date <= ?
-                ORDER BY dp.plan_date ASC, dp.is_first_step DESC, dp.allocated_minutes DESC
+                ORDER BY dp.plan_date ASC,
+                         CASE dp.plan_origin WHEN 'user_locked' THEN 0 WHEN 'auto' THEN 1 ELSE 2 END ASC,
+                         dp.lock_order ASC,
+                         dp.is_first_step DESC,
+                         dp.allocated_minutes DESC
                 """,
                 (start_date.isoformat(), end.isoformat()),
             ).fetchall()
@@ -1117,6 +1328,9 @@ class PlannerDB:
                 d["completed_minutes"] = comp_min
                 d["remaining_minutes"] = max(0, alloc_min - comp_min)
                 d["remaining_pomodoros"] = (d["remaining_minutes"] + 24) // 25 if d["remaining_minutes"] > 0 else 0
+                d["plan_origin"] = d.get("plan_origin") or "auto"
+                d["user_goal_note"] = d.get("user_goal_note") or ""
+                d["lock_order"] = int(d.get("lock_order") or 0)
                 out.append(d)
             return out
 
@@ -1988,9 +2202,10 @@ class PlannerDB:
             est_history = [dict(r) for r in conn.execute("SELECT * FROM estimation_history ORDER BY recorded_at DESC")]
             cap_meta = [dict(r) for r in conn.execute("SELECT * FROM daily_capacity_meta ORDER BY plan_date ASC")]
             cap_overrides = self.list_capacity_overrides()
+            declarations = self.list_daily_declarations()
 
         return {
-            "schema_version": "1.3",
+            "schema_version": "1.4",
             "generated_at": now_jst().isoformat(),
             "timezone": "Asia/Tokyo",
             "summary": {
@@ -2003,6 +2218,7 @@ class PlannerDB:
                 "pending_triage_tasks": sum(1 for s in triage_sessions if s["status"] in ("pending", "awaiting_deadline")),
                 "estimation_samples": len(est_history),
                 "capacity_overrides": len(cap_overrides),
+                "active_declarations": len(declarations),
             },
             "tasks": tasks,
             "daily_plans": plans,
@@ -2010,6 +2226,7 @@ class PlannerDB:
             "daily_availability": avails,
             "daily_capacity_meta": cap_meta,
             "daily_capacity_overrides": cap_overrides,
+            "daily_declarations": declarations,
             "pending_clarifications": pending,
             "study_hub_nodes": hub_nodes,
             "study_roadmaps": roadmaps,

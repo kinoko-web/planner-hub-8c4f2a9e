@@ -124,7 +124,11 @@ def _lookup_activity_duration(label: str, rules: dict[str, Any]) -> tuple[str, i
 
 
 def _contains_task_guard(text: str) -> bool:
-    return any(w in text for w in TASK_MEMO_GUARD_WORDS)
+    if any(w in text for w in TASK_MEMO_GUARD_WORDS):
+        return True
+    if re.search(r"(?:やる|やろう|終わらせる|おわらせる|進める|取り組む|だけにする|に変更|へ変更|宣言)", text):
+        return True
+    return False
 
 
 def parse_capacity_or_schedule_input(

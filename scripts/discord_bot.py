@@ -102,6 +102,7 @@ def _process_text_sync(
 ) -> dict[str, object]:
     """Run capacity override / triage / recurring / roadmap feedback OR deterministic intake."""
     from scripts.core.capacity import detect_and_handle_capacity_override
+    from scripts.core.daily_declaration import detect_and_handle_daily_declaration
     from scripts.core.recurring import detect_and_handle_recurring_command
     from scripts.core.roadmap_feedback import detect_and_handle_feedback
     from scripts.core.triage import detect_and_handle_triage_reply
@@ -114,7 +115,7 @@ def _process_text_sync(
         if ref_match:
             res = resolve_pending_due(db, ref_match.group(1), content)
         else:
-            # 0. 1-character daily capacity override ("1".."4", "今日ムリ", "明日2", "余力リセット")
+            # 0. Daily capacity override & schedule hints ("1".."5", "明日は3限まで授業で18時からバイト", "明日は120分くらい")
             cap = detect_and_handle_capacity_override(db, content)
             if cap.get("matched"):
                 reply = str(cap.get("reply", ""))
@@ -122,6 +123,15 @@ def _process_text_sync(
                     reply += _sync_study_hub_pages(db, list(cap["roadmap_ids"]))
                 reply += _sync_plan_and_notion(db)
                 return {"status": f"capacity_{cap.get('action')}", "reply": reply}
+
+            # 0.5. Semi-auto daily goal declaration ("今日は音響レポートを60分だけやる", "やっぱり今日はP.15までに変更", "今日の宣言を取消")
+            decl = detect_and_handle_daily_declaration(db, content)
+            if decl.get("matched"):
+                reply = str(decl.get("reply", ""))
+                if decl.get("roadmap_ids"):
+                    reply += _sync_study_hub_pages(db, list(decl["roadmap_ids"]))
+                reply += _sync_plan_and_notion(db)
+                return {"status": f"declaration_{decl.get('action')}", "reply": reply}
 
             # 1. Chronic postponement triage replies ("〇〇は①で", "削除確定 task_xxx")
             tri = detect_and_handle_triage_reply(db, content)

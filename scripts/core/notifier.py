@@ -1,4 +1,4 @@
-"""Notification message builders for 07:30 morning, 18:00 evening, and 23:00 night slots (pure minute-based)."""
+"""Notification message builders for 07:30 morning, 18:00 evening, and 23:00 night slots (pure minute-based & semi-auto declaration aware)."""
 
 from __future__ import annotations
 
@@ -46,6 +46,26 @@ def _format_ambiguous_all_day_note(availability: dict[str, Any], day_word: str) 
     )
 
 
+def _format_mission_entry(m: dict[str, Any], idx: int, is_locked: bool = False) -> tuple[str, str]:
+    star = "🔒" if is_locked else ("⭐" if m.get("is_first_step") else f"{idx}.")
+    sub = f"/{m['subcategory']}" if m.get("subcategory") else ""
+    due = m["due_at"][5:10].replace("-", "/") if m.get("due_at") else "未定"
+    alloc_min = int(m["allocated_minutes"])
+    goal_note = (m.get("user_goal_note") or "").strip()
+    goal_line = f"\n   ・目標: **{goal_note}**" if (is_locked and goal_note and goal_note != m["task_title"]) else ""
+    d_line = (
+        f"{star} **{m['task_title']}** `[{m['category']}{sub}]`（締切 {due}）{goal_line}\n"
+        f"   ・配分: **{format_minutes_detail(alloc_min)}**\n"
+        f"   ・勉強法: {m['study_guide']}"
+    )
+    goal_l = f" / 目標:{goal_note}" if (is_locked and goal_note and goal_note != m["task_title"]) else ""
+    l_line = (
+        f"{star} {m['task_title']}（{format_minutes_ja(alloc_min)}{goal_l}・締切{due}）\n"
+        f"  進め方: {m['study_guide']}"
+    )
+    return d_line, l_line
+
+
 def build_morning_messages(
     target_date: date,
     availability: dict[str, Any],
@@ -67,28 +87,14 @@ def build_morning_messages(
     ] or ["- 予定なし（終日フリー）"]
     slot_summary = " / ".join(f"{s['start']}-{s['end']}" for s in free_slots[:4]) or "空き枠少なめ"
 
-    first_step = next((m for m in missions if m.get("is_first_step")), missions[0] if missions else None)
+    locked_missions = [m for m in missions if m.get("plan_origin") == "user_locked"]
+    auto_missions = [m for m in missions if m.get("plan_origin", "auto") == "auto"]
+    optional_missions = [m for m in missions if m.get("plan_origin") == "optional"]
 
-    mission_lines_discord: list[str] = []
-    mission_lines_line: list[str] = []
-    for idx, m in enumerate(missions, 1):
-        star = "⭐" if m.get("is_first_step") else f"{idx}."
-        sub = f"/{m['subcategory']}" if m.get("subcategory") else ""
-        due = m["due_at"][5:10].replace("-", "/") if m.get("due_at") else "未定"
-        alloc_min = int(m["allocated_minutes"])
-        mission_lines_discord.append(
-            f"{star} **{m['task_title']}** `[{m['category']}{sub}]`（締切 {due}）\n"
-            f"   ・配分: **{format_minutes_detail(alloc_min)}**\n"
-            f"   ・勉強法: {m['study_guide']}"
-        )
-        mission_lines_line.append(
-            f"{star} {m['task_title']}（{format_minutes_ja(alloc_min)}・締切{due}）\n"
-            f"  進め方: {m['study_guide']}"
-        )
-
-    if not mission_lines_discord:
-        mission_lines_discord = ["- 本日の割当ミッションはありません。復習や前倒しタスクを追加できます。"]
-        mission_lines_line = ["・本日の割当ミッションはありません。"]
+    if locked_missions:
+        first_step = locked_missions[0]
+    else:
+        first_step = next((m for m in auto_missions if m.get("is_first_step")), auto_missions[0] if auto_missions else None)
 
     first_min = min(30, int(first_step["allocated_minutes"])) if first_step else 30
     first_block_discord = (
@@ -105,6 +111,38 @@ def build_morning_messages(
         if first_step
         else "【最初に手をつける1個】\n▶ 今日の予定タスクはありません。"
     )
+
+    if locked_missions:
+        l_d_lines, l_l_lines = [], []
+        for idx, m in enumerate(locked_missions, 1):
+            dl, ll = _format_mission_entry(m, idx, is_locked=True)
+            l_d_lines.append(dl)
+            l_l_lines.append(ll)
+        missions_section_discord = "📌 **今日自分で決めたこと（固定）**\n" + "\n".join(l_d_lines)
+        missions_section_line = "【今日自分で決めたこと(固定)】\n" + "\n".join(l_l_lines)
+
+        if optional_missions:
+            o_d_lines = [
+                f"- 🌱 **{m['task_title']}**（{format_minutes_ja(m['allocated_minutes'])}）"
+                for m in optional_missions
+            ]
+            o_l_lines = [
+                f"・{m['task_title']}（{format_minutes_ja(m['allocated_minutes'])}）"
+                for m in optional_missions
+            ]
+            missions_section_discord += "\n\n🌱 **余裕があれば（控えめおすすめ候補）**\n" + "\n".join(o_d_lines)
+            missions_section_line += "\n\n【余裕があれば】\n" + "\n".join(o_l_lines)
+    else:
+        a_d_lines, a_l_lines = [], []
+        for idx, m in enumerate(auto_missions, 1):
+            dl, ll = _format_mission_entry(m, idx, is_locked=False)
+            a_d_lines.append(dl)
+            a_l_lines.append(ll)
+        if not a_d_lines:
+            a_d_lines = ["- 本日のたたき台ミッションはありません。復習や前倒しタスクを追加できます。"]
+            a_l_lines = ["・本日のたたき台ミッションはありません。"]
+        missions_section_discord = "📋 **今日のたたき台（おすすめ案）**\n" + "\n".join(a_d_lines)
+        missions_section_line = "【今日のたたき台(おすすめ案)】\n" + "\n".join(a_l_lines)
 
     rem_list = deadline_reminders or []
     rem_section_discord = ""
@@ -147,10 +185,10 @@ def build_morning_messages(
     warn_section = ("\n\n" + "\n".join(warn_lines)) if warn_lines else ""
 
     override_guide_d = (
-        "\n\n💬 今日の予定や余力を変えたい時だけ返信してね（未返信ならこのまま進めます）："
-        "「今日はバタバタ日」「今日は120分くらい」「今日は18時からバイト」／ 数字 `1`ほぼ無理(30分) `2`バタバタ(90分) `3`普通(150分) `4`がっつり"
+        "\n\n💬 今日の予定や余力を変えたい時：「今日はバタバタ日」「今日は120分くらい」「今日は18時からバイト」／ 数字 `1`〜`4`\n"
+        "（このまま行くならスルーでOK。自分で決めたい日は「今日は〇〇を△分やる」って返信してね）"
     )
-    override_guide_l = "\n\n※変更したい時だけDiscordで「今日は90分くらい」や1〜4を返信（未返信ならこのまま）"
+    override_guide_l = "\n\n（このまま行くならスルーでOK。自分で決めたい日は「今日は〇〇を△分やる」って返信してね）"
 
     discord_msg = (
         f"☀️ **おはようございます！ {date_label} 朝の作戦会議（07:30）**\n\n"
@@ -161,8 +199,7 @@ def build_morning_messages(
         + rem_section_discord
         + rm_section_discord
         + f"\n\n{first_block_discord}\n\n"
-        f"📚 **今日の勉強ミッション**\n"
-        + "\n".join(mission_lines_discord)
+        + missions_section_discord
         + warn_section
         + override_guide_d
     )
@@ -177,8 +214,7 @@ def build_morning_messages(
         + rem_section_line
         + rm_section_line
         + f"\n\n{first_block_line}\n\n"
-        f"【今日のミッション】\n"
-        + "\n".join(mission_lines_line)
+        + missions_section_line
         + warn_section
         + override_guide_l
     )
@@ -207,12 +243,33 @@ def _format_triage_blocks(triage_tasks: list[dict[str, Any]]) -> tuple[str, str]
 
 
 def build_evening_messages(check_data: dict[str, Any]) -> dict[str, str]:
-    """Build 18:00 evening progress & deadline check notification (pure minute-based)."""
+    """Build 18:00 evening progress & deadline check notification (user-declared goals shown FIRST)."""
     d = date.fromisoformat(check_data["target_date"])
     date_label = _fmt_date_ja(d)
     prog = check_data["progress"]
     urgents = check_data["urgent_tasks"]
+    locked_plans = check_data.get("locked_plans") or []
     triage_discord, triage_line = _format_triage_blocks(check_data.get("triage_tasks") or [])
+
+    locked_section_d = ""
+    locked_section_l = ""
+    if locked_plans:
+        ld_lines = []
+        ll_lines = []
+        for lp in locked_plans:
+            done_m = int(lp["completed_minutes"])
+            alloc_m = int(lp["allocated_minutes"])
+            icon = "✅" if (lp["status"] == "完了" or done_m >= alloc_m) else ("⏳" if done_m > 0 else "⬜")
+            goal = (lp.get("user_goal_note") or "").strip()
+            goal_tag = f"（目標: {goal}）" if (goal and goal != lp["task_title"]) else ""
+            ld_lines.append(
+                f"- {icon} **{lp['task_title']}**{goal_tag}｜進捗: **{format_minutes_ja(done_m)} / {format_minutes_ja(alloc_m)}**"
+            )
+            ll_lines.append(
+                f"・{icon}{lp['task_title']}({format_minutes_ja(done_m)}/{format_minutes_ja(alloc_m)})"
+            )
+        locked_section_d = "📌 **今日自分で決めたこと（固定）**\n" + "\n".join(ld_lines) + "\n\n"
+        locked_section_l = "【今日自分で決めたこと】\n" + "\n".join(ll_lines) + "\n\n"
 
     urgent_lines = [
         f"- {_severity_icon(u.get('severity', 'urgent'))} **{u['title']}**（{u['risk_label']}｜残り {format_minutes_detail(u['remaining_minutes'])}）"
@@ -227,7 +284,10 @@ def build_evening_messages(check_data: dict[str, Any]) -> dict[str, str]:
     eve_cap_min = int(prog["evening_capacity_minutes"])
     if check_data["needs_adjustment"]:
         keep_str = (
-            "\n".join(f"- 今夜やる: **{k['title']}**（{format_minutes_ja(k['minutes'])}）" for k in check_data["keep_tonight"])
+            "\n".join(
+                f"- 今夜やる: {'🔒 ' if k.get('plan_origin') == 'user_locked' else ''}**{k['title']}**（{format_minutes_ja(k['minutes'])}）"
+                for k in check_data["keep_tonight"]
+            )
             or "- 今夜は休息優先"
         )
         defer_str = "\n".join(
@@ -254,11 +314,14 @@ def build_evening_messages(check_data: dict[str, Any]) -> dict[str, str]:
         )
         adjust_line = f"【調整案】今夜の空き時間({format_minutes_ja(eve_cap_min)})で完走可能です！"
 
+    progress_label = "今日の進捗（本人指定分）" if locked_plans else "今日のたたき台 進捗"
+
     discord_msg = (
         f"🌆 **{date_label} 夕方の進捗＆期限チェック（18:00）**\n\n"
-        f"⚠️ **期限リマインド・要注意タスク（4日以内）**\n"
+        + locked_section_d
+        + f"⚠️ **期限リマインド・要注意タスク（4日以内）**\n"
         + "\n".join(urgent_lines)
-        + f"\n\n📊 **今日の進捗**\n"
+        + f"\n\n📊 **{progress_label}**\n"
         f"- 完了: **{format_minutes_ja(prog['completed_minutes'])} / {format_minutes_ja(prog['allocated_minutes'])}**\n"
         f"- 残り: **{prog['remaining_tasks_count']}タスク（あと {format_minutes_detail(prog['remaining_minutes'])}）**\n\n"
         f"{adjust_discord}"
@@ -267,9 +330,10 @@ def build_evening_messages(check_data: dict[str, Any]) -> dict[str, str]:
 
     line_msg = (
         f"🌆 {date_label} 夕方チェック(18:00)\n\n"
-        f"【期限リマインド(4日以内)】\n"
+        + locked_section_l
+        + f"【期限リマインド(4日以内)】\n"
         + "\n".join(urgent_lines_line)
-        + f"\n\n【今日の進捗】\n"
+        + f"\n\n【{progress_label}】\n"
         f"完了: {format_minutes_ja(prog['completed_minutes'])}/{format_minutes_ja(prog['allocated_minutes'])}\n"
         f"残り: {prog['remaining_tasks_count']}件（あと{format_minutes_ja(prog['remaining_minutes'])}）\n\n"
         f"{adjust_line}"
@@ -280,15 +344,34 @@ def build_evening_messages(check_data: dict[str, Any]) -> dict[str, str]:
 
 
 def build_night_messages(rollover: dict[str, Any]) -> dict[str, str]:
-    """Build 23:00 night wrap-up, rollover result, Sunday weekly summary, and 1-line streak (pure minute-based)."""
+    """Build 23:00 night wrap-up, rollover result, Sunday weekly summary, and 1-line streak (declaration-aware)."""
     today_d = date.fromisoformat(rollover["target_date"])
     tomorrow_d = date.fromisoformat(rollover["tomorrow_date"])
     today_label = _fmt_date_ja(today_d)
     tomorrow_label = _fmt_date_ja(tomorrow_d)
 
+    locked_review = rollover.get("locked_review") or []
+    locked_review_d = ""
+    locked_review_l = ""
+    if locked_review:
+        lr_d = []
+        lr_l = []
+        for item in locked_review:
+            icon = "✅ 達成！" if item["fully_completed"] else ("⏳ 前進！" if item["completed_minutes"] > 0 else "➡️ 明日へ繰越")
+            goal = (item.get("user_goal_note") or "").strip()
+            g_str = f"（目標: {goal}）" if (goal and goal != item["title"]) else ""
+            lr_d.append(
+                f"- {icon} **{item['title']}**{g_str}（{format_minutes_ja(item['completed_minutes'])} / {format_minutes_ja(item['allocated_minutes'])}）"
+            )
+            lr_l.append(
+                f"・{item['title']}({format_minutes_ja(item['completed_minutes'])}/{format_minutes_ja(item['allocated_minutes'])}) {icon}"
+            )
+        locked_review_d = "📌 **今日自分で決めたことの振り返り**\n" + "\n".join(lr_d) + "\n\n"
+        locked_review_l = "【今日自分で決めたこと】\n" + "\n".join(lr_l) + "\n\n"
+
     ach = rollover["achievements"]
     ach_lines = [
-        f"- ✅ **{a['title']}**（{format_minutes_ja(a['completed_minutes'])}）"
+        f"- ✅ {'🔒 ' if a.get('plan_origin') == 'user_locked' else ''}**{a['title']}**（{format_minutes_ja(a['completed_minutes'])}）"
         + (" 完走!" if a["fully_completed"] else " 前進!")
         for a in ach
     ] or ["- 本日の完了記録はまだありません（明日リスタートしましょう！）"]
@@ -313,15 +396,35 @@ def build_night_messages(rollover: dict[str, Any]) -> dict[str, str]:
     tmr_ambig_d, tmr_ambig_l = _format_ambiguous_all_day_note(tmr_avail, "明日")
     tmr_busy = [f"- {b['time_range']} {b['summary']}" for b in tmr_avail.get("busy_summary", [])] or ["- 予定なし"]
     tmr_missions = rollover["tomorrow_missions"]
-    tmr_mission_discord = [
-        f"- {'⭐ ' if m.get('is_first_step') else ''}**{m['task_title']}**（{format_minutes_detail(m['allocated_minutes'])}）\n"
-        f"  勉強法: {m['study_guide']}"
-        for m in tmr_missions
-    ] or ["- 明日の割当ミッションはありません"]
-    tmr_mission_line = [
-        f"・{'★' if m.get('is_first_step') else ''}{m['task_title']}({format_minutes_ja(m['allocated_minutes'])})"
-        for m in tmr_missions
-    ] or ["・明日のミッションなし"]
+
+    tmr_locked = [m for m in tmr_missions if m.get("plan_origin") == "user_locked"]
+    tmr_auto = [m for m in tmr_missions if m.get("plan_origin", "auto") == "auto"]
+    tmr_opt = [m for m in tmr_missions if m.get("plan_origin") == "optional"]
+
+    if tmr_locked:
+        tmr_heading_d = "📌 **明日自分で決めたこと（固定）**"
+        tmr_heading_l = "【明日自分で決めたこと(固定)】"
+        tmr_m_d = [
+            f"- 🔒 **{m['task_title']}**（{format_minutes_detail(m['allocated_minutes'])}）\n  勉強法: {m['study_guide']}"
+            for m in tmr_locked
+        ]
+        tmr_m_l = [f"・🔒{m['task_title']}({format_minutes_ja(m['allocated_minutes'])})" for m in tmr_locked]
+        if tmr_opt:
+            tmr_m_d.append("\n🌱 **余裕があれば**")
+            tmr_m_d.extend(f"- {m['task_title']}（{format_minutes_ja(m['allocated_minutes'])}）" for m in tmr_opt)
+            tmr_m_l.extend(f"・(余裕があれば){m['task_title']}({format_minutes_ja(m['allocated_minutes'])})" for m in tmr_opt)
+    else:
+        tmr_heading_d = "📋 **明日のたたき台（おすすめ案）**"
+        tmr_heading_l = "【明日のたたき台(おすすめ案)】"
+        tmr_m_d = [
+            f"- {'⭐ ' if m.get('is_first_step') else ''}**{m['task_title']}**（{format_minutes_detail(m['allocated_minutes'])}）\n"
+            f"  勉強法: {m['study_guide']}"
+            for m in tmr_auto
+        ] or ["- 明日のたたき台ミッションはありません"]
+        tmr_m_l = [
+            f"・{'★' if m.get('is_first_step') else ''}{m['task_title']}({format_minutes_ja(m['allocated_minutes'])})"
+            for m in tmr_auto
+        ] or ["・明日のたたき台なし"]
 
     warn_lines = [f"⚠️ {w['message']}" for w in rollover.get("overload_warnings", [])]
     warn_section = ("\n\n" + "\n".join(warn_lines)) if warn_lines else ""
@@ -351,16 +454,17 @@ def build_night_messages(rollover: dict[str, Any]) -> dict[str, str]:
     streak_line = (rollover.get("streak") or {}).get("one_line", "")
     streak_footer = f"\n{streak_line}" if streak_line else ""
     tmr_override_d = (
-        "\n💬 明日の予定をひと言送るだけで空き時間を再計算します（気が向いた時だけでOK・未返信なら自動推定のまま）：\n"
-        "  例：`明日は3限まで授業で18時からバイト` / `明日はバタバタ日` / `明日は120分くらい`"
+        "\n💬 明日の予定をひと言送るだけで空き時間を再計算します（例：`明日は3限まで授業で18時からバイト` / `明日は120分くらい`）\n"
+        "（このまま行くならスルーでOK。自分で決めたい日は「明日は〇〇を△分やる」って返信してね）"
     )
-    tmr_override_l = "\n※明日の予定をDiscordでひと言送れば空き時間を自動再計算（未返信ならこのまま）"
+    tmr_override_l = "\n（このまま行くならスルーでOK。自分で決めたい日は「明日は〇〇を△分やる」って返信してね）"
 
     total_done_label = format_minutes_detail(rollover["total_completed_minutes"])
 
     discord_msg = (
         f"🌙 **{today_label} 夜の締め＆明日の準備（23:00）**\n\n"
-        f"🏆 **今日終わらせたこと（計 {total_done_label}）**\n"
+        + locked_review_d
+        + f"🏆 **今日終わらせたこと（計 {total_done_label}）**\n"
         + "\n".join(ach_lines)
         + f"\n\n🔁 **やり残しの翌日自動繰り越し**\n"
         + "\n".join(carry_lines)
@@ -368,8 +472,8 @@ def build_night_messages(rollover: dict[str, Any]) -> dict[str, str]:
         + f"\n\n📅 **明日 {tomorrow_label} の予定**（余力: {_format_capacity_badge(tmr_avail)}）\n"
         + "\n".join(tmr_busy)
         + tmr_ambig_d
-        + f"\n\n📝 **明日の勉強ミッション**\n"
-        + "\n".join(tmr_mission_discord)
+        + f"\n\n{tmr_heading_d}\n"
+        + "\n".join(tmr_m_d)
         + warn_section
         + weekly_discord
         + f"\n\nおつかれさまでした！しっかり休んで明日に備えましょう。{tmr_override_d}{streak_footer}"
@@ -377,7 +481,8 @@ def build_night_messages(rollover: dict[str, Any]) -> dict[str, str]:
 
     line_msg = (
         f"🌙 {today_label} 夜の振り返り(23:00)\n\n"
-        f"【今日の達成】計{format_minutes_ja(rollover['total_completed_minutes'])}\n"
+        + locked_review_l
+        + f"【今日の達成】計{format_minutes_ja(rollover['total_completed_minutes'])}\n"
         + "\n".join(ach_lines_line)
         + "\n\n【翌日への自動繰越】\n"
         + "\n".join(carry_lines_line)
@@ -385,8 +490,8 @@ def build_night_messages(rollover: dict[str, Any]) -> dict[str, str]:
         + f"\n\n【明日 {tomorrow_label} の予定】({tmr_mode}・{format_minutes_ja(tmr_mins)})\n"
         + "\n".join(tmr_busy)
         + tmr_ambig_l
-        + "\n\n【明日のミッション】\n"
-        + "\n".join(tmr_mission_line)
+        + f"\n\n{tmr_heading_l}\n"
+        + "\n".join(tmr_m_l)
         + warn_section
         + weekly_line
         + tmr_override_l

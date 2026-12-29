@@ -73,6 +73,7 @@
 ## 5. 決定論的スクリプト優先原則
 以下の計算・処理は LLM の暗算や手作業で行わず、必ず `scripts/` 配下の Python スクリプトを実行して結果を使用すること。
 - 残り日数・5段階余力モード（30/90/150/210/240分）・分単位配分の計算（`scripts/plan.py`, `scripts/core/capacity.py`, `scripts/core/schedule_hint_parser.py`）
+- 本人指定の今日の宣言（手動ロック `user_locked`）の登録・変更・取消および自動再計算からの保護（`scripts/declare.py`, `scripts/core/daily_declaration.py`）
 - テスト勉強ハブの詳細周回計画・予備日配分・進捗再編成（`scripts/roadmap.py`）
 - 重複タスク判定・SQLite 登録・バックアップ（`scripts/intake.py`, `scripts/core/db.py`）
 - `.ics` / CalDAV の解析・繰り返し予定（RRULE）展開（`scripts/sync_calendar.py`）

@@ -153,16 +153,32 @@ def build_daily_plan_notion_properties(
     availability_note: str = "",
     existing_props: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Map local daily_plan row to Notion DB② properties (minute-first, legacy-safe)."""
+    """Map local daily_plan row to Notion DB② properties (minute-first, declaration-tagged, legacy-safe)."""
     d_short = plan["plan_date"][5:].replace("-", "/")
+    origin = plan.get("plan_origin") or "auto"
+    if origin == "user_locked":
+        title_str = f"[{d_short}] [本人指定] {plan['task_title']}"
+    elif origin == "optional":
+        title_str = f"[{d_short}] [余裕があれば] {plan['task_title']}"
+    else:
+        title_str = f"[{d_short}] {plan['task_title']}"
+
+    guide = plan.get("study_guide", "")
+    if origin == "user_locked" and not guide.startswith("[本人指定"):
+        goal = (plan.get("user_goal_note") or "").strip()
+        prefix = f"[本人指定・固定] 目標: {goal}｜" if goal else "[本人指定・固定] "
+        guide = f"{prefix}{guide}"
+    elif origin == "auto" and guide and not guide.startswith("[たたき台]"):
+        guide = f"[たたき台] {guide}"
+
     props: dict[str, Any] = {
-        "ミッション名": _title_prop(f"[{d_short}] {plan['task_title']}"),
+        "ミッション名": _title_prop(title_str),
         "実施日": _date_prop(plan["plan_date"]),
         "カテゴリ": _select_prop(plan["category"]),
         "最初の一手": {"checkbox": bool(plan.get("is_first_step", False))},
         "割当時間(分)": {"number": int(plan["allocated_minutes"])},
         "実施ステータス": _select_prop(plan["status"]),
-        "今日の勉強法ガイド": _rich_text(plan.get("study_guide", "")),
+        "今日の勉強法ガイド": _rich_text(guide),
         "繰越回数": {"number": int(plan.get("carryover_count", 0))},
         "空き時間メモ": _rich_text(availability_note),
         "ミッションキー": _rich_text(plan["mission_key"]),
