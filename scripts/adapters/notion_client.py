@@ -275,8 +275,9 @@ def push_daily_plans_to_notion(
         avail = db.get_daily_availability(date.fromisoformat(plan["plan_date"]))
         avail_note = ""
         if avail:
+            mode = avail.get("capacity_mode", "ふつう日")
             slots = " / ".join(f"{s['start']}-{s['end']}" for s in avail.get("free_slots", [])[:3])
-            avail_note = f"空き {avail['available_pomodoros']}ポモ ({slots})"
+            avail_note = f"{mode}({avail['available_pomodoros']}ポモ)｜{slots}" if slots else f"{mode}({avail['available_pomodoros']}ポモ)"
         props = build_daily_plan_notion_properties(plan, avail_note)
 
         if dry_run:

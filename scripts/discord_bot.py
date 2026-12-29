@@ -100,7 +100,8 @@ def _process_text_sync(
     content: str,
     ref_content: str | None = None,
 ) -> dict[str, object]:
-    """Run triage / recurring / roadmap feedback OR deterministic intake + replan + Notion push."""
+    """Run capacity override / triage / recurring / roadmap feedback OR deterministic intake."""
+    from scripts.core.capacity import detect_and_handle_capacity_override
     from scripts.core.recurring import detect_and_handle_recurring_command
     from scripts.core.roadmap_feedback import detect_and_handle_feedback
     from scripts.core.triage import detect_and_handle_triage_reply
@@ -113,6 +114,15 @@ def _process_text_sync(
         if ref_match:
             res = resolve_pending_due(db, ref_match.group(1), content)
         else:
+            # 0. 1-character daily capacity override ("1".."4", "今日ムリ", "明日2", "余力リセット")
+            cap = detect_and_handle_capacity_override(db, content)
+            if cap.get("matched"):
+                reply = str(cap.get("reply", ""))
+                if cap.get("roadmap_ids"):
+                    reply += _sync_study_hub_pages(db, list(cap["roadmap_ids"]))
+                reply += _sync_plan_and_notion(db)
+                return {"status": f"capacity_{cap.get('action')}", "reply": reply}
+
             # 1. Chronic postponement triage replies ("〇〇は①で", "削除確定 task_xxx")
             tri = detect_and_handle_triage_reply(db, content)
             if tri.get("matched"):

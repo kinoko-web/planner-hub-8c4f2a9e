@@ -46,128 +46,19 @@ def compute_availability_for_date(
     rules: dict[str, Any] | None = None,
     window_start_override: datetime | None = None,
     window_end_override: datetime | None = None,
+    override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Calculate free study slots and available pomodoros for a given date (Asia/Tokyo)."""
-    rules = rules or load_schedule_rules()
-    is_weekend = target_date.weekday() >= 5
-    win_cfg = rules["active_windows"]["weekend" if is_weekend else "weekday"]
-    win_start = window_start_override or _parse_hhmm(target_date, win_cfg["start"])
-    win_end = window_end_override or _parse_hhmm(target_date, win_cfg["end"])
+    """Calculate flexible 4-tier daily capacity (55% conservative + smart all-day + override)."""
+    from .capacity import estimate_daily_capacity
 
-    if win_end <= win_start:
-        return {
-            "plan_date": target_date.isoformat(),
-            "busy_minutes": 0,
-            "fixed_blocked_minutes": 0,
-            "available_minutes": 0,
-            "available_pomodoros": 0,
-            "free_slots": [],
-            "busy_summary": [],
-        }
-
-    buffer_td = timedelta(minutes=int(rules.get("event_buffer_minutes", 15)))
-    day_key = DAY_KEYS[target_date.weekday()]
-
-    event_blocks: list[tuple[datetime, datetime]] = []
-    busy_summary: list[dict[str, Any]] = []
-
-    for ev in events:
-        s = parse_iso_jst(ev["start_at"])
-        e = parse_iso_jst(ev["end_at"])
-        if not s or not e:
-            continue
-        if ev.get("all_day"):
-            if s.date() <= target_date <= (e - timedelta(seconds=1)).date():
-                busy_summary.append(
-                    {
-                        "summary": ev["summary"],
-                        "time_range": "終日",
-                        "calendar_name": ev.get("calendar_name", "iPhone"),
-                        "all_day": True,
-                    }
-                )
-            continue
-
-        clipped_raw = _clip_interval(s, e, win_start, win_end)
-        if clipped_raw:
-            busy_summary.append(
-                {
-                    "summary": ev["summary"],
-                    "time_range": f"{clipped_raw[0].strftime('%H:%M')}-{clipped_raw[1].strftime('%H:%M')}",
-                    "calendar_name": ev.get("calendar_name", "iPhone"),
-                    "all_day": False,
-                }
-            )
-            buffered = _clip_interval(s - buffer_td, e + buffer_td, win_start, win_end)
-            if buffered:
-                event_blocks.append(buffered)
-
-    fixed_blocks: list[tuple[datetime, datetime]] = []
-    for fb in rules.get("fixed_blocks", []):
-        if day_key in fb.get("days", DAY_KEYS):
-            fs = _parse_hhmm(target_date, fb["start"])
-            fe = _parse_hhmm(target_date, fb["end"])
-            clipped = _clip_interval(fs, fe, win_start, win_end)
-            if clipped:
-                fixed_blocks.append(clipped)
-
-    merged_events = _merge_intervals(event_blocks)
-    merged_fixed = _merge_intervals(fixed_blocks)
-    merged_all_busy = _merge_intervals(merged_events + merged_fixed)
-
-    busy_minutes = sum(int((e - s).total_seconds() // 60) for s, e in merged_events)
-    fixed_minutes = sum(int((e - s).total_seconds() // 60) for s, e in merged_fixed)
-
-    # Subtract busy intervals from active window to obtain free slots
-    free_intervals: list[tuple[datetime, datetime]] = []
-    cursor = win_start
-    for bs, be in merged_all_busy:
-        if bs > cursor:
-            free_intervals.append((cursor, bs))
-        cursor = max(cursor, be)
-    if cursor < win_end:
-        free_intervals.append((cursor, win_end))
-
-    pomo_len = int(rules.get("pomodoro_minutes", 25))
-    slot_len = int(rules.get("slot_minutes", 30))
-    min_slot = int(rules.get("min_slot_minutes", 25))
-    max_cap = int(rules["daily_max_pomodoros"]["weekend" if is_weekend else "weekday"])
-
-    free_slots: list[dict[str, Any]] = []
-    total_avail_minutes = 0
-    raw_pomos = 0
-
-    for fs, fe in free_intervals:
-        dur = int((fe - fs).total_seconds() // 60)
-        if dur < min_slot:
-            continue
-        # Count full 30-min (25+5) slots, plus 1 extra if remainder >= 25 min
-        slots = dur // slot_len
-        if (dur % slot_len) >= pomo_len:
-            slots += 1
-        if slots <= 0:
-            continue
-        raw_pomos += slots
-        total_avail_minutes += dur
-        free_slots.append(
-            {
-                "start": fs.strftime("%H:%M"),
-                "end": fe.strftime("%H:%M"),
-                "minutes": dur,
-                "pomodoros": slots,
-            }
-        )
-
-    capped_pomos = min(raw_pomos, max_cap)
-    return {
-        "plan_date": target_date.isoformat(),
-        "busy_minutes": busy_minutes,
-        "fixed_blocked_minutes": fixed_minutes,
-        "available_minutes": total_avail_minutes,
-        "available_pomodoros": capped_pomos,
-        "free_slots": free_slots,
-        "busy_summary": busy_summary,
-    }
+    return estimate_daily_capacity(
+        target_date=target_date,
+        events=events,
+        rules=rules,
+        override=override,
+        window_start_override=window_start_override,
+        window_end_override=window_end_override,
+    )
 
 
 def refresh_availability_horizon(
@@ -175,14 +66,15 @@ def refresh_availability_horizon(
     start_date: date,
     horizon_days: int = 14,
 ) -> dict[date, dict[str, Any]]:
-    """Compute and cache daily availability for [start_date, start_date + horizon_days - 1]."""
+    """Compute and cache 4-tier daily availability for [start_date, start_date + horizon_days - 1]."""
     rules = load_schedule_rules()
     end_date = start_date + timedelta(days=horizon_days - 1)
     events = db.list_calendar_events(start_date, end_date)
     result: dict[date, dict[str, Any]] = {}
     for offset in range(horizon_days):
         d = start_date + timedelta(days=offset)
-        avail = compute_availability_for_date(d, events, rules)
+        ov = db.get_capacity_override(d)
+        avail = compute_availability_for_date(d, events, rules, override=ov)
         db.save_daily_availability(avail)
         result[d] = avail
     return result
@@ -502,6 +394,7 @@ def build_evening_check(
         rules,
         window_start_override=evening_start,
         window_end_override=evening_end,
+        override=db.get_capacity_override(target_date),
     )
     evening_cap_pomos = evening_avail["available_pomodoros"]
 

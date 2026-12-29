@@ -45,6 +45,7 @@
         "python3 scripts/roadmap.py*",
         "python3 scripts/recurring.py*",
         "python3 scripts/triage.py*",
+        "python3 scripts/capacity.py*",
         "python3 scripts/run_scheduled_slot.py*"
       ],
       "deny": [

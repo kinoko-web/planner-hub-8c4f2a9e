@@ -262,6 +262,29 @@ CREATE TABLE IF NOT EXISTS task_estimation_meta (
     calibration_basis TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS daily_capacity_meta (
+    plan_date TEXT PRIMARY KEY,
+    capacity_level INTEGER NOT NULL DEFAULT 3,
+    capacity_mode TEXT NOT NULL DEFAULT 'ふつう日',
+    raw_free_minutes INTEGER NOT NULL DEFAULT 0,
+    effective_minutes INTEGER NOT NULL DEFAULT 0,
+    is_override INTEGER NOT NULL DEFAULT 0,
+    all_day_classifications_json TEXT NOT NULL DEFAULT '[]',
+    ambiguous_all_day_json TEXT NOT NULL DEFAULT '[]',
+    reason TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS daily_capacity_overrides (
+    plan_date TEXT PRIMARY KEY,
+    level INTEGER NOT NULL CHECK(level IN (1, 2, 3, 4)),
+    mode_name TEXT NOT NULL,
+    target_pomodoros INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'Discord',
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -673,6 +696,7 @@ class PlannerDB:
             return out
 
     def save_daily_availability(self, avail: dict[str, Any]) -> None:
+        now_str = now_jst().isoformat()
         with self.connect() as conn:
             conn.execute(
                 """
@@ -690,22 +714,103 @@ class PlannerDB:
                     int(avail["available_pomodoros"]),
                     json.dumps(avail.get("free_slots", []), ensure_ascii=False),
                     json.dumps(avail.get("busy_summary", []), ensure_ascii=False),
-                    now_jst().isoformat(),
+                    now_str,
                 ),
             )
+            if "capacity_level" in avail:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO daily_capacity_meta (
+                        plan_date, capacity_level, capacity_mode, raw_free_minutes,
+                        effective_minutes, is_override, all_day_classifications_json,
+                        ambiguous_all_day_json, reason, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        avail["plan_date"],
+                        int(avail["capacity_level"]),
+                        str(avail.get("capacity_mode", "ふつう日")),
+                        int(avail.get("raw_free_minutes", avail["available_minutes"])),
+                        int(avail.get("effective_minutes", avail["available_minutes"])),
+                        int(bool(avail.get("is_override", False))),
+                        json.dumps(avail.get("all_day_classifications", []), ensure_ascii=False),
+                        json.dumps(avail.get("ambiguous_all_day_events", []), ensure_ascii=False),
+                        str(avail.get("capacity_reason", "")),
+                        now_str,
+                    ),
+                )
 
     def get_daily_availability(self, plan_date: date) -> dict[str, Any] | None:
+        iso = plan_date.isoformat()
         with self.connect() as conn:
             row = conn.execute(
                 "SELECT * FROM daily_availability WHERE plan_date = ?",
-                (plan_date.isoformat(),),
+                (iso,),
             ).fetchone()
             if not row:
                 return None
             d = dict(row)
             d["free_slots"] = json.loads(d.get("free_slots_json") or "[]")
             d["busy_summary"] = json.loads(d.get("busy_summary_json") or "[]")
+            meta = conn.execute(
+                "SELECT * FROM daily_capacity_meta WHERE plan_date = ?",
+                (iso,),
+            ).fetchone()
+            if meta:
+                d["capacity_level"] = int(meta["capacity_level"])
+                d["capacity_mode"] = meta["capacity_mode"]
+                d["raw_free_minutes"] = int(meta["raw_free_minutes"])
+                d["effective_minutes"] = int(meta["effective_minutes"])
+                d["is_override"] = bool(meta["is_override"])
+                d["all_day_classifications"] = json.loads(meta["all_day_classifications_json"] or "[]")
+                d["ambiguous_all_day_events"] = json.loads(meta["ambiguous_all_day_json"] or "[]")
+                d["capacity_reason"] = meta["reason"]
             return d
+
+    def save_capacity_override(
+        self,
+        plan_date: date,
+        level: int,
+        mode_name: str,
+        target_pomodoros: int,
+        source: str = "Discord",
+        note: str = "",
+    ) -> dict[str, Any]:
+        now_str = now_jst().isoformat()
+        iso = plan_date.isoformat()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO daily_capacity_overrides (
+                    plan_date, level, mode_name, target_pomodoros, source, note, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (iso, int(level), mode_name, int(target_pomodoros), source, note, now_str),
+            )
+        return self.get_capacity_override(plan_date)  # type: ignore[return-value]
+
+    def get_capacity_override(self, plan_date: date) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM daily_capacity_overrides WHERE plan_date = ?",
+                (plan_date.isoformat(),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def clear_capacity_override(self, plan_date: date) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM daily_capacity_overrides WHERE plan_date = ?",
+                (plan_date.isoformat(),),
+            )
+            return cur.rowcount > 0
+
+    def list_capacity_overrides(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            return [
+                dict(r)
+                for r in conn.execute("SELECT * FROM daily_capacity_overrides ORDER BY plan_date ASC").fetchall()
+            ]
 
     # ------------------------------------------------------------------
     # Daily plans
@@ -1666,9 +1771,11 @@ class PlannerDB:
             ach_logs = self.list_achievement_logs()
             triage_sessions = self.list_triage_sessions()
             est_history = [dict(r) for r in conn.execute("SELECT * FROM estimation_history ORDER BY recorded_at DESC")]
+            cap_meta = [dict(r) for r in conn.execute("SELECT * FROM daily_capacity_meta ORDER BY plan_date ASC")]
+            cap_overrides = self.list_capacity_overrides()
 
         return {
-            "schema_version": "1.2",
+            "schema_version": "1.3",
             "generated_at": now_jst().isoformat(),
             "timezone": "Asia/Tokyo",
             "summary": {
@@ -1680,11 +1787,14 @@ class PlannerDB:
                 "unresolved_weak_points": sum(1 for w in weak_points if not w["resolved"]),
                 "pending_triage_tasks": sum(1 for s in triage_sessions if s["status"] in ("pending", "awaiting_deadline")),
                 "estimation_samples": len(est_history),
+                "capacity_overrides": len(cap_overrides),
             },
             "tasks": tasks,
             "daily_plans": plans,
             "calendar_events": events,
             "daily_availability": avails,
+            "daily_capacity_meta": cap_meta,
+            "daily_capacity_overrides": cap_overrides,
             "pending_clarifications": pending,
             "study_hub_nodes": hub_nodes,
             "study_roadmaps": roadmaps,

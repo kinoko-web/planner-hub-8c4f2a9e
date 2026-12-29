@@ -37,6 +37,25 @@ def _severity_icon(severity: str) -> str:
     return "🔔"
 
 
+def _format_capacity_badge(availability: dict[str, Any]) -> str:
+    mode = availability.get("capacity_mode", "ふつう日")
+    pomos = availability.get("available_pomodoros", 0)
+    mins = pomos * 25
+    src = "（手動指定）" if availability.get("is_override") else "（カレンダー推定）"
+    return f"**{mode}**（上限 {pomos}ポモ＝{mins}分）{src}"
+
+
+def _format_ambiguous_all_day_note(availability: dict[str, Any], day_word: str) -> tuple[str, str]:
+    ambig = availability.get("ambiguous_all_day_events") or []
+    if not ambig:
+        return "", ""
+    joined = "・".join(f"「{x}」" for x in ambig[:3])
+    return (
+        f"\n🤔 終日予定 {joined} の重さが自動判定しづらかったため仮推定です（{day_word}の余力を変えたい時は下の `1〜4` で1文字返信してね）。",
+        f"\n※終日予定{joined}の負荷不明→必要なら1〜4で調整",
+    )
+
+
 def build_morning_messages(
     target_date: date,
     availability: dict[str, Any],
@@ -51,11 +70,13 @@ def build_morning_messages(
     free_slots = availability.get("free_slots", [])
     avail_pomos = availability.get("available_pomodoros", 0)
     avail_mins = avail_pomos * 25
+    cap_mode = availability.get("capacity_mode", "ふつう日")
+    ambig_d, ambig_l = _format_ambiguous_all_day_note(availability, "今日")
 
     schedule_lines = [
         f"- {b['time_range']} {b['summary']}" for b in busy
     ] or ["- 予定なし（終日フリー）"]
-    slot_summary = " / ".join(f"{s['start']}-{s['end']}({s['pomodoros']}ポモ)" for s in free_slots[:4]) or "空き枠なし"
+    slot_summary = " / ".join(f"{s['start']}-{s['end']}" for s in free_slots[:4]) or "空き枠少なめ"
 
     first_step = next((m for m in missions if m.get("is_first_step")), missions[0] if missions else None)
 
@@ -134,32 +155,38 @@ def build_morning_messages(
     warn_lines = [f"⚠️ {w['message']}" for w in (overload_warnings or [])]
     warn_section = ("\n\n" + "\n".join(warn_lines)) if warn_lines else ""
 
+    override_guide_d = "\n\n🎛️ 今日の余力：`1`=最低限 / `2`=軽め / `3`=ふつう / `4`=がっつり（変えたい時だけ1文字返信）"
+    override_guide_l = "\n\n今日の余力：1=最低限 / 2=軽め / 3=ふつう / 4=がっつり"
+
     discord_msg = (
         f"☀️ **おはようございます！ {date_label} 朝の作戦会議（07:30）**\n\n"
         f"📅 **今日の予定（iPhoneカレンダー同期）**\n"
         + "\n".join(schedule_lines)
-        + f"\n⚙️ 固定ルール: {_format_fixed_rules_line(target_date)}\n"
-        f"⏱️ 本日の作業キャパ: **{avail_pomos}ポモ（{avail_mins}分）**｜空き枠: {slot_summary}"
+        + f"\n⏱️ 今日の余力モード: {_format_capacity_badge(availability)}｜空き目安: {slot_summary}"
+        + ambig_d
         + rem_section_discord
         + rm_section_discord
         + f"\n\n{first_block_discord}\n\n"
         f"📚 **今日の勉強ミッション**\n"
         + "\n".join(mission_lines_discord)
         + warn_section
+        + override_guide_d
     )
 
     line_msg = (
         f"☀️ {date_label} 朝の勉強プラン(07:30)\n\n"
         f"【今日の予定】\n"
         + "\n".join(schedule_lines)
-        + f"\n作業キャパ: {avail_pomos}ポモ({avail_mins}分)\n"
-        f"空き枠: {slot_summary}"
+        + f"\n余力: {cap_mode}({avail_pomos}ポモ/{avail_mins}分)\n"
+        f"空き目安: {slot_summary}"
+        + ambig_l
         + rem_section_line
         + rm_section_line
         + f"\n\n{first_block_line}\n\n"
         f"【今日のミッション】\n"
         + "\n".join(mission_lines_line)
         + warn_section
+        + override_guide_l
     )
 
     return {"discord": discord_msg, "line": _truncate_line(line_msg)}
@@ -274,6 +301,8 @@ def build_night_messages(rollover: dict[str, Any]) -> dict[str, str]:
     ] or ["・やり残しなし！"]
 
     tmr_avail = rollover["tomorrow_availability"]
+    tmr_mode = tmr_avail.get("capacity_mode", "ふつう日")
+    tmr_ambig_d, tmr_ambig_l = _format_ambiguous_all_day_note(tmr_avail, "明日")
     tmr_busy = [f"- {b['time_range']} {b['summary']}" for b in tmr_avail.get("busy_summary", [])] or ["- 予定なし"]
     tmr_missions = rollover["tomorrow_missions"]
     tmr_mission_discord = [
@@ -313,6 +342,8 @@ def build_night_messages(rollover: dict[str, Any]) -> dict[str, str]:
 
     streak_line = (rollover.get("streak") or {}).get("one_line", "")
     streak_footer = f"\n{streak_line}" if streak_line else ""
+    tmr_override_d = "\n🎛️ 明日の余力：`1`=最低限 / `2`=軽め / `3`=ふつう / `4`=がっつり（変えたい時だけ1文字返信）"
+    tmr_override_l = "\n明日の余力：1=最低限 / 2=軽め / 3=ふつう / 4=がっつり"
 
     discord_msg = (
         f"🌙 **{today_label} 夜の締め＆明日の準備（23:00）**\n\n"
@@ -321,13 +352,14 @@ def build_night_messages(rollover: dict[str, Any]) -> dict[str, str]:
         + f"\n\n🔁 **やり残しの翌日自動繰り越し**\n"
         + "\n".join(carry_lines)
         + triage_discord
-        + f"\n\n📅 **明日 {tomorrow_label} の予定**（作業キャパ: {tmr_avail['available_pomodoros']}ポモ＝{tmr_avail['available_pomodoros'] * 25}分）\n"
+        + f"\n\n📅 **明日 {tomorrow_label} の予定**（余力: {_format_capacity_badge(tmr_avail)}）\n"
         + "\n".join(tmr_busy)
+        + tmr_ambig_d
         + f"\n\n📝 **明日の勉強ミッション**\n"
         + "\n".join(tmr_mission_discord)
         + warn_section
         + weekly_discord
-        + f"\n\nおつかれさまでした！しっかり休んで明日に備えましょう。{streak_footer}"
+        + f"\n\nおつかれさまでした！しっかり休んで明日に備えましょう。{tmr_override_d}{streak_footer}"
     )
 
     line_msg = (
@@ -337,12 +369,14 @@ def build_night_messages(rollover: dict[str, Any]) -> dict[str, str]:
         + "\n\n【翌日への自動繰越】\n"
         + "\n".join(carry_lines_line)
         + triage_line
-        + f"\n\n【明日 {tomorrow_label} の予定】(キャパ{tmr_avail['available_pomodoros']}ポモ)\n"
+        + f"\n\n【明日 {tomorrow_label} の予定】({tmr_mode}/{tmr_avail['available_pomodoros']}ポモ)\n"
         + "\n".join(tmr_busy)
+        + tmr_ambig_l
         + "\n\n【明日のミッション】\n"
         + "\n".join(tmr_mission_line)
         + warn_section
         + weekly_line
+        + tmr_override_l
         + streak_footer
     )
 

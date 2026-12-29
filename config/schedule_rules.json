@@ -4,6 +4,9 @@
   "break_minutes": 5,
   "slot_minutes": 30,
   "event_buffer_minutes": 15,
+  "free_time_efficiency": 0.55,
+  "busy_fatigue_ratio": 0.25,
+  "evening_max_pomodoros": 3,
   "active_windows": {
     "weekday": {
       "start": "08:00",
@@ -28,9 +31,99 @@
       "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
     }
   ],
+  "capacity_modes": {
+    "1": {
+      "name": "ほぼ無理日",
+      "short_label": "最低限",
+      "min_effective_minutes": 0,
+      "max_effective_minutes": 25,
+      "min_pomodoros": 1,
+      "max_pomodoros": 1,
+      "default_pomodoros": 1
+    },
+    "2": {
+      "name": "バタバタ日",
+      "short_label": "軽め",
+      "min_effective_minutes": 26,
+      "max_effective_minutes": 59,
+      "min_pomodoros": 2,
+      "max_pomodoros": 2,
+      "default_pomodoros": 2
+    },
+    "3": {
+      "name": "ふつう日",
+      "short_label": "ふつう",
+      "min_effective_minutes": 60,
+      "max_effective_minutes": 119,
+      "min_pomodoros": 3,
+      "max_pomodoros": 4,
+      "default_pomodoros": 4
+    },
+    "4": {
+      "name": "がっつり日",
+      "short_label": "がっつり",
+      "min_effective_minutes": 120,
+      "max_effective_minutes": 180,
+      "min_pomodoros": 5,
+      "max_pomodoros": 7,
+      "default_pomodoros": 6
+    }
+  },
+  "all_day_event_rules": {
+    "heavy_keywords": [
+      "ライブ",
+      "公演",
+      "旅行",
+      "帰省",
+      "イベント",
+      "終日",
+      "合宿",
+      "フェス",
+      "本番",
+      "遠征",
+      "一日",
+      "コンサート",
+      "学会"
+    ],
+    "partial_keywords": [
+      "ご飯",
+      "ごはん",
+      "飲み",
+      "遊び",
+      "買い物",
+      "病院",
+      "歯医者",
+      "美容院",
+      "打ち合わせ",
+      "打合せ",
+      "MTG",
+      "ミーティング",
+      "ランチ",
+      "ディナー",
+      "デート",
+      "面談",
+      "食事"
+    ],
+    "memo_keywords": [
+      "締切",
+      "〆",
+      "提出",
+      "振込",
+      "支払",
+      "シフト",
+      "誕生日",
+      "記念日",
+      "発売日",
+      "祝日",
+      "ゴミ",
+      "メモ",
+      "申請",
+      "期限"
+    ]
+  },
   "daily_max_pomodoros": {
-    "weekday": 10,
-    "weekend": 12
+    "weekday": 7,
+    "weekend": 7
   },
   "min_slot_minutes": 25,
   "max_pomodoros_per_task_per_day": 4,
